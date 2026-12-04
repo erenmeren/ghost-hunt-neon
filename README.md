@@ -21,6 +21,12 @@ Ghost Hunt: Neon is an early, in-development build. The full hunt across seven m
 
 Between machines, animated cutscenes tell the story: the storm that started it all, and every time Pac-Man dives back into the wiring just as you catch him. Progress saves automatically after each win — **CONTINUE** on the title screen picks up exactly where you left off. Beat machine 4 and you'll see a *COMING SOON* card for what's next; your save waits for it.
 
+## Play in your browser
+
+The latest development build publishes itself automatically at **[https://erenmeren.github.io/ghost-hunt-neon/](https://erenmeren.github.io/ghost-hunt-neon/)** — no download, it runs right in the page.
+
+One honest note: this browser build has **not been play-tested yet**, so treat it as experimental. If it fails to load or something misbehaves, that's a bug on my side, not your machine.
+
 ## How to play
 
 - From the title, choose **NEW GAME** (a **CONTINUE** option appears once you have a save).
@@ -46,5 +52,5 @@ All controls are keyboard.
 This is a work in progress, not a finished release:
 
 - 4 of the arcade's 7 machines are playable; three more (including the finale) are still being built.
-- A web export preset ships with the project, but the browser build has **not yet been tested in an actual browser**.
+- The game publishes itself to the browser link above with every update, but that build has **not yet been play-tested in an actual browser**.
 - Expect changes to balance, art and text between builds.
