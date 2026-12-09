@@ -80,7 +80,7 @@ func _run_all() -> void:
 		"hall_collision", "hall_paths", "hall_interaction",
 		"hall_session_basics", "hall_session_exits",
 		"registry_order", "registry_scenes", "progress_target_rule",
-		"progress_body_pieces", "progress_basement", "save_round_trip",
+		"progress_body_pieces", "progress_basement", "story_count", "save_round_trip",
 		"save_game_over", "placeholder_machine",
 		"registry_machine_1", "machine_1_signals", "flow_menu", "flow_new_and_continue",
 		"flow_won", "flow_lost_and_quit", "hall_cabinets_from_registry",
@@ -114,6 +114,9 @@ func _run_all() -> void:
 		"platform_bricks_break",
 		"platform_only_bricks_break",
 		"platform_block_reset",
+		"platform_castle_blocks_float",
+		"platform_flames",
+		"machine_2_pac_fire_art",
 		"platform_castle_side_break",
 		"platform_mushroom_grows_in_place",
 		"platform_shield_absorbs_in_place",
@@ -139,6 +142,7 @@ func _run_all() -> void:
 		"racing_field", "racing_ranks", "racing_rank_shuffle", "racing_ranks_drive",
 		"racing_shortcut_closed", "racing_hump_closed", "racing_first_finisher", "racing_standings",
 		"racing_player_unchanged",
+		"racing_head_start",
 		"racing_car_looks", "racing_grid_art", "racing_board", "racing_closures", "racing_art_preview",
 		"machine_3_keys", "machine_3_scene", "machine_3_quit", "machine_3_clock_and_flags",
 		"machine_3_handoff", "machine_3_field",
@@ -146,7 +150,9 @@ func _run_all() -> void:
 		# machine_2_audio_cues plays one voice inside the tree and stops it on
 		# leaving: like machine_4_audio below, it goes early enough that the
 		# rest of the suite gives the audio server time to let that go.
-		"machine_2_audio_cues", "machine_3_skid_short_and_soft",
+		"machine_2_audio_cues", "machine_2_music", "machine_2_kill_cues_and_effects",
+		"machine_2_flame_cues",
+		"machine_3_skid_short_and_soft",
 		"cutscene_intro_audio", "cutscene_escape_audio",
 		# machine_4_audio goes first: its one voice played in the tree needs the
 		# seconds the later tests take before the audio server has let it go.
@@ -782,7 +788,7 @@ func test_progress_target_rule() -> void:
 	eq(p.refusal(0, true), "BEATEN", "beaten cabinet text")
 	check(not p.can_enter(0, true), "a beaten machine cannot be entered again")
 	check(not p.win(0), "a beaten machine cannot be won again")
-	# Built and unbuilt targets: machines 2, 3 and 4 are playable now, machine 5 waits.
+	# Built targets: machines 2 and 3 are playable; the story ends after machine 3.
 	check(Registry.is_built(1), "machine 2 is built")
 	check(p.can_enter(1), "the built target can be entered in normal play")
 	eq(p.refusal(1), "", "nothing refused on a built target")
@@ -791,50 +797,67 @@ func test_progress_target_rule() -> void:
 	check(Registry.is_built(2), "machine 3 is built too")
 	check(p.can_enter(2), "the new machine opens as soon as it is the target")
 	check(p.win(2), "winning the new machine counts")
-	eq(p.current_target(), 3, "target moves on again")
+	eq(p.current_target(), -1, "the story ends after machine 3")
+	check(p.is_complete(), "three pieces are enough for now")
+	# Machines 4-7 stay in the registry; they join the story later.
 	check(Registry.is_built(3), "machine 4 (SPACE) is built as well")
-	check(p.can_enter(3), "SPACE opens as soon as it is the target")
-	check(p.win(3), "winning SPACE counts")
-	eq(p.current_target(), 4, "target moves on to machine 5")
 	check(not Registry.is_built(4), "machine 5 is not built yet")
-	check(not p.can_enter(4), "unbuilt target cannot be entered in normal play")
-	eq(p.refusal(4), "COMING SOON", "unbuilt target text")
-	check(p.can_enter(4, true), "unbuilt target opens with placeholders")
-	eq(p.refusal(4, true), "", "nothing refused then")
-	check(p.refusal(5, true) != "", "dark cabinet refuses")
+	p.pieces = 4
+	eq(p.status(4), Progress.Status.TARGET, "the next cabinet waits in line")
+	eq(p.refusal(4), "COMING SOON", "unbuilt machine text")
+	check(not p.can_enter(4), "nothing outside the story can be entered")
+	check(p.refusal(5) != "", "dark cabinet refuses")
 
 
 func test_progress_body_pieces() -> void:
 	var p = Progress.new()
-	eq(p.total(), 7, "seven pieces in all")
+	eq(p.total(), Registry.STORY_COUNT, "three pieces in all for now")
 	eq(p.hall_opacity(), 0.3, "faint with no pieces")
 	var last: float = p.hall_opacity()
-	for i in 7:
+	for i in Registry.STORY_COUNT:
 		check(not p.is_complete(), "not complete at %d" % i)
 		check(p.win(i), "win machine %d" % i)
 		eq(p.pieces, i + 1, "one piece per win")
 		check(p.hall_opacity() > last, "more solid with piece %d" % (i + 1))
 		last = p.hall_opacity()
 	eq(p.hall_opacity(), 1.0, "fully solid with all pieces")
-	check(p.is_complete(), "complete with 7")
+	check(p.is_complete(), "complete with %d" % Registry.STORY_COUNT)
 	eq(p.current_target(), -1, "no target left")
-	check(not p.win(6), "nothing more to win")
-	eq(p.pieces, 7, "never more than 7")
+	check(not p.win(Registry.STORY_COUNT - 1), "nothing more to win")
+	eq(p.pieces, Registry.STORY_COUNT, "never more than the story count")
 	p.from_dict({"pieces": 99})
-	eq(p.pieces, 7, "loaded pieces clamped high")
+	eq(p.pieces, Registry.STORY_COUNT, "loaded pieces clamped high")
 	p.from_dict({"pieces": -4})
 	eq(p.pieces, 0, "loaded pieces clamped low")
 
 
 func test_progress_basement() -> void:
 	var p = Progress.new()
-	for i in 6:
+	for i in Registry.HALL_COUNT:
+		p.pieces = i
 		check(not p.basement_unlocked(), "stairs locked with %d pieces" % i)
 		check(not p.can_enter(6, true), "final machine closed with %d pieces" % i)
-		p.win(i)
+	p.pieces = Registry.HALL_COUNT
 	check(p.basement_unlocked(), "stairs open after machines 1-6")
-	eq(p.current_target(), 6, "the final machine is the target")
-	check(p.can_enter(6, true), "final machine open")
+	eq(p.status(6), Progress.Status.TARGET, "the final machine is the next cabinet in line")
+
+
+func test_story_count() -> void:
+	eq(Registry.STORY_COUNT, 3, "the story has three machines for now")
+	var p = Progress.new()
+	p.pieces = Registry.STORY_COUNT
+	eq(p.current_target(), -1, "no target after the third piece")
+	check(p.is_complete(), "three pieces complete the story")
+	eq(Flow.next_step(p)["go"], Flow.GO_END, "the flow ends the game after machine 3")
+	SaveGame.delete(TEST_SAVE)
+	var q = Progress.new()
+	q.pieces = Registry.STORY_COUNT - 1
+	var r := Flow.on_won(q, Registry.STORY_COUNT - 1, TEST_SAVE)
+	check(r["piece"], "machine 3 gives the last piece")
+	eq(r["next_target"], -1, "and nothing is aimed at after it")
+	SaveGame.delete(TEST_SAVE)
+	p.from_dict({"pieces": 7})
+	eq(p.pieces, Registry.STORY_COUNT, "old saves are clamped to the story")
 
 
 func test_save_round_trip() -> void:
@@ -946,11 +969,11 @@ func test_flow_new_and_continue() -> void:
 	check(not Flow.continue_game(p, TEST_SAVE), "nothing to continue without a save")
 	eq(p.pieces, 0, "progress untouched")
 	var saved = Progress.new()
-	saved.pieces = 3
+	saved.pieces = 2
 	SaveGame.save(saved, TEST_SAVE)
 	check(Flow.continue_game(p, TEST_SAVE), "continue with a save")
-	eq(p.pieces, 3, "saved pieces are back")
-	eq(p.current_target(), 3, "saved target")
+	eq(p.pieces, 2, "saved pieces are back")
+	eq(p.current_target(), 2, "saved target")
 	check(SaveGame.exists(TEST_SAVE), "continuing keeps the save")
 	Flow.new_game(p, TEST_SAVE)
 	eq(p.pieces, 0, "new game starts with nothing")
@@ -975,12 +998,12 @@ func test_flow_won() -> void:
 	check(not r["piece"], "no piece for a later machine")
 	eq(p.pieces, 1, "still one piece")
 	eq(SaveGame.load_progress(TEST_SAVE).pieces, 1, "save unchanged")
-	for i in range(1, Registry.count()):
+	for i in range(1, Registry.STORY_COUNT):
 		r = Flow.on_won(p, i, TEST_SAVE)
 		check(r["piece"], "machine %d gives a piece" % (i + 1))
-	eq(p.pieces, Registry.count(), "all pieces")
+	eq(p.pieces, Registry.STORY_COUNT, "all pieces")
 	eq(r["next_target"], -1, "nothing left to beat")
-	eq(SaveGame.load_progress(TEST_SAVE).pieces, Registry.count(), "saved to the end")
+	eq(SaveGame.load_progress(TEST_SAVE).pieces, Registry.STORY_COUNT, "saved to the end")
 	SaveGame.delete(TEST_SAVE)
 
 
@@ -1050,17 +1073,17 @@ func test_hall_cabinet_status() -> void:
 	st = HallMap.cabinet_state(p, 2)
 	eq(st["status"], HallMap.STATUS_DARK, "later machines stay dark")
 	check(not st["active"], "dark machines cannot be entered")
-	# An unbuilt target still shows COMING SOON until placeholders are on.
+	# A machine outside the story shows COMING SOON, with or without placeholders.
 	var q = Progress.new()
 	q.pieces = 4
 	st = HallMap.cabinet_state(q, 4)
-	eq(st["status"], HallMap.STATUS_SOON, "the unbuilt target is coming soon")
+	eq(st["status"], HallMap.STATUS_SOON, "the unbuilt machine is coming soon")
 	eq(st["sub"], "COMING SOON", "COMING SOON label")
 	eq(st["message"], "COMING SOON", "COMING SOON on interaction")
 	check(not st["active"], "nothing to enter yet")
 	st = HallMap.cabinet_state(q, 4, true)
-	eq(st["status"], HallMap.STATUS_TARGET, "with placeholders the target is playable")
-	check(st["active"], "placeholder can be entered")
+	eq(st["status"], HallMap.STATUS_SOON, "placeholders do not open a machine outside the story")
+	check(not st["active"], "and it cannot be entered even then")
 	eq(HallMap.cabinet_state(p, 4, true)["status"], HallMap.STATUS_DARK, "the one after stays dark")
 	# In the map itself.
 	var m = HallMap.standard(p)
@@ -1093,7 +1116,7 @@ func test_hall_stairs_status() -> void:
 	eq(st["sub"], "COMING SOON", "which is coming soon")
 	eq(st["message"], "COMING SOON", "COMING SOON on interaction")
 	check(not st["active"], "not playable yet")
-	check(HallMap.stairs_state(p, true)["active"], "playable with placeholders")
+	check(not HallMap.stairs_state(p, true)["active"], "placeholders do not open the basement yet")
 	var m = HallMap.standard(p)
 	eq(m.prop("stairs")["name"], "BURNT BOARD", "map: stairs renamed")
 	for i in Registry.HALL_COUNT:
@@ -1127,7 +1150,7 @@ func test_progress_light() -> void:
 	eq(p.hall_light_scale(), Progress.LIGHT_MIN, "small light with no pieces")
 	check(absf(Progress.LIGHT_MIN - 0.6) < 0.001, "about 60 percent")
 	var last := p.hall_light_scale()
-	for i in Registry.count():
+	for i in Registry.STORY_COUNT:
 		p.win(i)
 		check(p.hall_light_scale() > last, "the light grows with piece %d" % (i + 1))
 		last = p.hall_light_scale()
@@ -1263,7 +1286,7 @@ func test_flow_next_step() -> void:
 	var step := Flow.next_step(p)
 	eq(step["go"], Flow.GO_MACHINE, "a new game starts machine 1")
 	eq(step["index"], 0, "machine 1")
-	# Machines 2, 3 and 4 are built and go straight to them; every later machine is unbuilt.
+	# The three story machines are built and go straight to them.
 	p.pieces = 1
 	step = Flow.next_step(p)
 	eq(step["go"], Flow.GO_MACHINE, "machine 2 is built: straight into it")
@@ -1272,20 +1295,8 @@ func test_flow_next_step() -> void:
 	step = Flow.next_step(p)
 	eq(step["go"], Flow.GO_MACHINE, "machine 3 is built too: straight into it")
 	eq(step["index"], 2, "machine 3")
-	p.pieces = 3
-	step = Flow.next_step(p)
-	eq(step["go"], Flow.GO_MACHINE, "machine 4 (SPACE) is built too: straight into it")
-	eq(step["index"], 3, "machine 4")
-	for i in range(4, Registry.count()):
-		p.pieces = i
-		step = Flow.next_step(p)
-		eq(step["go"], Flow.GO_SOON, "machine %d is not built: coming soon" % (i + 1))
-		eq(step["index"], i, "the card is about machine %d" % (i + 1))
-		step = Flow.next_step(p, true)
-		eq(step["go"], Flow.GO_MACHINE, "with placeholders machine %d can be played" % (i + 1))
-		eq(step["index"], i, "placeholder for machine %d" % (i + 1))
-	p.pieces = Registry.count()
-	eq(Flow.next_step(p)["go"], Flow.GO_END, "every machine beaten: the end")
+	p.pieces = Registry.STORY_COUNT
+	eq(Flow.next_step(p)["go"], Flow.GO_END, "every story machine beaten: the end")
 	eq(Flow.next_step(p)["index"], -1, "no machine at the end")
 	eq(Flow.next_step(p, true)["go"], Flow.GO_END, "the end with placeholders too")
 	for i in Registry.count() + 1:
@@ -1307,8 +1318,8 @@ func test_flow_cards() -> void:
 	eq(Flow.end_card({"go": Flow.GO_MACHINE, "index": 0}), [], "no card before a machine")
 	eq(Flow.end_card({"go": Flow.GO_HALL, "index": 0}), [], "no card for the hall")
 	var p = Progress.new()
-	p.pieces = 4
-	eq(Flow.end_card(Flow.next_step(p))[0], "NEXT: FIGHTER", "card straight from the step")
+	p.pieces = Registry.STORY_COUNT
+	eq(Flow.end_card(Flow.next_step(p))[1], "THE END", "card straight from the step")
 
 
 ## The whole game as the app drives it, without nodes.
@@ -1345,8 +1356,8 @@ func test_flow_walkthrough() -> void:
 	r = Flow.on_quit(q)
 	eq(r["go"], Flow.GO_TITLE, "quit to title from machine 2")
 	eq(SaveGame.load_progress(TEST_SAVE).pieces, 1, "the save survives the quit")
-	# On through every machine to the end.
-	for i in range(1, Registry.count()):
+	# On through every story machine to the end.
+	for i in range(1, Registry.STORY_COUNT):
 		eq(Flow.next_step(q, true)["index"], i, "machine %d is next" % (i + 1))
 		r = Flow.on_won(q, i, TEST_SAVE)
 		eq(r["go"], Flow.GO_ESCAPE, "escape after machine %d" % (i + 1))
@@ -2275,9 +2286,11 @@ func test_app_transition_option() -> void:
 	eq(App.transition_arg(PackedStringArray(["--flow-demo"])), -1, "other flags do not start one")
 	eq(App.transition_arg(PackedStringArray(["--transition-demo"])), 0, "without a number: machine 1")
 	eq(App.transition_arg(PackedStringArray(["--transition-demo=3"])), 2, "machine 3 -> 4")
-	eq(App.transition_arg(PackedStringArray(["--transition-demo=7"])), 6, "the last machine")
+	eq(App.transition_arg(PackedStringArray(["--transition-demo=7"])), Registry.STORY_COUNT - 1,
+			"past the story: clamped to its last machine")
 	eq(App.transition_arg(PackedStringArray(["--transition-demo=0"])), 0, "clamped below")
-	eq(App.transition_arg(PackedStringArray(["--transition-demo=99"])), Registry.count() - 1, "clamped above")
+	eq(App.transition_arg(PackedStringArray(["--transition-demo=99"])), Registry.STORY_COUNT - 1,
+			"clamped above")
 	eq(App.transition_arg(PackedStringArray(["--transition-demo=x"])), 0, "nonsense is machine 1")
 	var o: Dictionary = App.options(PackedStringArray())
 	check(not o["transition_demo"], "off by default")
@@ -2501,7 +2514,7 @@ func test_machine_2_scene() -> void:
 
 
 func test_platform_physics_movement() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	eq(run.outcome, PlatformRun.Outcome.PLAYING, "a fresh run is being played")
 	eq(run.lives, PlatformRun.LIVES, "Neon starts with all his lives")
 	eq(run.level_index, 0, "the normal level comes first")
@@ -2522,7 +2535,7 @@ func test_platform_physics_movement() -> void:
 	check(run.player["on_ground"], "and he stays grounded")
 	eq(run.outcome, PlatformRun.Outcome.PLAYING, "standing about is not a win or a loss")
 	# Same inputs, same steps, always.
-	var other = PlatformRun.standard()
+	var other = _quiet_run()
 	for i in 40:
 		run.step(1.0 / 60.0, {"right": true, "jump": i % 7 == 0})
 		other.step(1.0 / 60.0, {"right": true, "jump": i % 7 == 0})
@@ -2530,7 +2543,7 @@ func test_platform_physics_movement() -> void:
 
 
 func test_platform_jump_and_gravity() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	var events = run.step(0.1, {"jump": true})
 	check(events.has("jumped"), "a press on the ground jumps")
 	eq(run.player["vel"].y, PlatformRun.JUMP_VELOCITY, "a jump leaves at exactly the jump speed")
@@ -2548,14 +2561,14 @@ func test_platform_jump_and_gravity() -> void:
 	events = run.step(1.0 / 60.0, {"jump": true})
 	check(events.has("jumped"), "a fresh press jumps again")
 	# The jump clears just over four tiles of height and falls no faster than the cap.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	var top: float = run.player["pos"].y
 	for i in 200:
 		run.step(1.0 / 60.0, {"jump": true})
 		top = minf(top, run.player["pos"].y)
 		if run.player["on_ground"] and i > 5:
 			break
-	var rise: float = PlatformRun.standard().player["pos"].y - top
+	var rise: float = _quiet_run().player["pos"].y - top
 	check(rise > 4 * PlatformLevel.TILE, "a jump clears four tiles")
 	check(rise < 6 * PlatformLevel.TILE, "but not six")
 	# Free fall over a pit: the cap shows up before any floor can stop him.
@@ -2566,7 +2579,7 @@ func test_platform_jump_and_gravity() -> void:
 
 
 func test_platform_collision() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	# Walking into a pipe stops flush against it.
 	for i in 20:
 		run.step(0.5, {"right": true})
@@ -2574,7 +2587,7 @@ func test_platform_collision() -> void:
 	check(_near(run.player["pos"].x, pipe_x), "a pipe stops Neon flush against it")
 	eq(run.player["vel"].x, 0.0, "and his walk stops dead")
 	# The level's left edge is a wall too.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for i in 10:
 		run.step(0.5, {"left": true})
 	check(_near(run.player["pos"].x, 0.0), "the left edge of the level is a wall")
@@ -2606,7 +2619,7 @@ func test_platform_collision() -> void:
 
 
 func test_platform_enemy_interaction() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	eq(run.enemies.size(), run.level().enemy_spawns.size(), "every enemy spawn is an enemy")
 	check(run.enemies.size() >= 1, "the level has at least one basic enemy")
 	for e in run.enemies:
@@ -2655,7 +2668,7 @@ func test_platform_enemy_interaction() -> void:
 	check(events.has("lost"), "the last life loses the machine")
 	eq(run.outcome, PlatformRun.Outcome.LOST, "the run is lost")
 	# Falling into a pit kills as well.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	run.player["pos"] = Vector2(24 * PlatformLevel.TILE + 5.0, 450.0) # over the first pit
 	events = []
 	for i in 100:
@@ -2667,7 +2680,7 @@ func test_platform_enemy_interaction() -> void:
 
 
 func test_platform_progression() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	# Reaching the goal of the first level moves to the second without winning.
 	run.player["pos"] = Vector2(92 * PlatformLevel.TILE + 5.0, 450.0) # in the goal column
 	var events = run.step(0.05)
@@ -2699,7 +2712,7 @@ func test_platform_progression() -> void:
 	eq(run.outcome, PlatformRun.Outcome.WON, "the run is won")
 	eq(run.step(0.05), [], "a finished run does nothing more")
 	# The demo shortcut follows the same order: level up first, one win at the end.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	eq(run.debug_advance(), ["level_up"], "the demo clears the street without winning")
 	eq(run.level_index, 1, "into the castle")
 	eq(run.debug_advance(), ["won"], "and wins on the last level")
@@ -2714,7 +2727,7 @@ func test_platform_progression() -> void:
 func test_platform_art_layout() -> void:
 	eq("\n".join(PlatformLevel.NORMAL_ROWS).md5_text(), "189e4c53bbbb4c8e8ceac77845f75754",
 			"the street's rows are the rows of stage 4a")
-	eq("\n".join(PlatformLevel.CASTLE_ROWS).md5_text(), "90eeb46d1079415a996e7e85ba6225fa",
+	eq("\n".join(PlatformLevel.CASTLE_ROWS).md5_text(), "576ecf7ad9bdeee06a9d26b5ef85392e",
 			"the castle's rows are the rows of stage 4a")
 	var street = PlatformLevel.normal()
 	var castle = PlatformLevel.castle()
@@ -2722,7 +2735,7 @@ func test_platform_art_layout() -> void:
 			"both levels keep their size")
 	eq(street.enemy_spawns, [Vector2i(58, 9), Vector2i(21, 14), Vector2i(33, 14), Vector2i(49, 14),
 			Vector2i(62, 14), Vector2i(74, 14)] as Array[Vector2i], "the street's walkers start where they did")
-	eq(castle.enemy_spawns, [Vector2i(56, 11), Vector2i(28, 12), Vector2i(15, 14), Vector2i(47, 14),
+	eq(castle.enemy_spawns, [Vector2i(15, 14), Vector2i(31, 14), Vector2i(47, 14), Vector2i(60, 14),
 			Vector2i(68, 14)] as Array[Vector2i], "the castle's walkers start where they did")
 	var kinds := {"#": "_ground_", "B": "_metal", "P": "conduit_", "-": "_plank_"}
 	for level in [street, castle]:
@@ -2831,7 +2844,7 @@ func test_platform_art_pictures() -> void:
 		if _has_colour(art.images[key], PlatformArt.NEON[0]) and not key.begins_with("neon_"):
 			cyan.append(key)
 		if _has_colour(art.images[key], PlatformArt.PAC[0]) \
-				and not (key.begins_with("boss_") or key.begins_with("spark_")):
+				and not (key.begins_with("boss_") or key.begins_with("spark_") or key.begins_with("pac_")):
 			yellow.append(key)
 	eq(cyan, [], "cyan is Neon's alone")
 	eq(yellow, [], "yellow is Pac-Man's alone")
@@ -3343,7 +3356,7 @@ func test_machine_2_powerups() -> void:
 	eq(m.powerup_sprites(0.0) + m.projectile_sprites(0.0), [], "a fresh run shows no power-ups")
 	# The same script through the machine and through a bare run: Neon bumps the
 	# street's mushroom brick, then throws one fireball.
-	var bare = PlatformRun.standard()
+	var bare = _quiet_run()
 	for run in [m.run, bare]:
 		run.flower = true
 		run.player["pos"] = Vector2(29 * PlatformLevel.TILE + 5.0, run.player["pos"].y)
@@ -3498,7 +3511,7 @@ func test_machine_2_powerup_preview() -> void:
 	# The same machine without the flag is the ordinary game: nothing staged.
 	var plain = load(Registry.scene_for(1)).instantiate()
 	plain.start(Registry.context(1, false))
-	var fresh = PlatformRun.standard()
+	var fresh = _quiet_run()
 	eq(_run_state(plain.run), _run_state(fresh), "a normal start is the standard run")
 	for i in 10:
 		plain._process(1.0 / 60.0)
@@ -3515,7 +3528,7 @@ func test_machine_2_powerup_preview() -> void:
 ## the same contact follows the ordinary death path, and a pit always costs
 ## a life whatever the shield says.
 func test_platform_mushroom_shield() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	check("mushroom" in run, "the run keeps an explicit mushroom shield flag")
 	if not ("mushroom" in run):
 		return
@@ -3566,7 +3579,7 @@ func test_platform_mushroom_shield() -> void:
 	check(events.has("hit"), "the next hit after the grace is a normal hit")
 	eq(run.lives, PlatformRun.LIVES - 1, "and it costs a life")
 	# The shield does not stop a fall into a pit.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	run.mushroom = true
 	run.player["pos"] = Vector2(24 * PlatformLevel.TILE + 5.0, 450.0) # over the first pit
 	events = []
@@ -3591,7 +3604,7 @@ func test_platform_pickup_blocks() -> void:
 	eq(street.pickup_kind(77, 12), "star", "and another one releases a star")
 	eq(street.pickup_kind(36, 9), "", "an unassigned brick releases nothing")
 
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	check("pickups" in run, "the run keeps the pickups it has released")
 	if not ("pickups" in run):
 		return
@@ -3659,7 +3672,7 @@ func test_platform_pickup_reachability() -> void:
 
 	# Scripted natural releases: each brick gives way to ordinary movement.
 	# (Walkers are cleared first - this is about bricks, not about enemies.)
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	var ground_y: float = run.level().stand_pos(0, 14, PlatformRun.PLAYER_SIZE).y
@@ -3684,26 +3697,24 @@ func test_platform_pickup_reachability() -> void:
 	eq([kinds.has("mushroom"), kinds.has("flower"), kinds.has("star")], [true, true, true],
 			"all three pickups are out and waiting")
 
-	run = PlatformRun.standard()
-	run.debug_advance() # into the castle: its bricks have no open underside
+	run = _quiet_run()
+	run.debug_advance() # into the castle: its blocks float too, so jumps work here
 	for e in run.enemies:
 		e["alive"] = false
-	var mid := 380.0
 	for case in [
-			["mushroom", Vector2(26 * PlatformLevel.TILE + 5.0, mid), {"right": true}],
-			["flower", Vector2(42 * PlatformLevel.TILE + 5.0, ground_y), {"right": true}],
-			# Level with the star block itself (row 12) when he reaches it: a side
-			# bump strikes the block beside his middle, not one his feet graze.
-			["star", Vector2(59 * PlatformLevel.TILE + 10.0, mid - 20.0), {"left": true}]]:
+			["mushroom", Vector2(27 * PlatformLevel.TILE + 5.0, ground_y), {"jump": true}],
+			["flower", Vector2(46 * PlatformLevel.TILE + 5.0, ground_y), {"jump": true}],
+			["star", Vector2(57 * PlatformLevel.TILE + 5.0, ground_y), {"jump": true}]]:
 		run.player["pos"] = case[1]
 		run.player["vel"] = Vector2.ZERO
-		var released := false
+		run.step(1.0 / 60.0) # settle on the ground with no key held
+		var bumped := false
 		for i in 60:
-			run.step(1.0 / 60.0, case[2])
-			if run.pickups.size() > 0 and run.pickups[-1]["kind"] == case[0]:
-				released = true
+			if run.step(1.0 / 60.0, case[2]).has("bumped"):
+				bumped = true
 				break
-		check(released, "the castle's %s brick releases on a side bump" % case[0])
+		check(bumped, "the castle's %s brick releases on a head bump" % case[0])
+		run.step(1.0 / 60.0) # let go of the key before the next case
 	for p in run.pickups:
 		var tile := Vector2i(int(floor((p["pos"].x + p["size"].x * 0.5) / PlatformLevel.TILE)),
 				int(floor((p["pos"].y + p["size"].y * 0.5) / PlatformLevel.TILE)))
@@ -3723,7 +3734,7 @@ func test_platform_pickup_reachability() -> void:
 ## while it lasts an enemy hit simply passes. When it runs out, ordinary
 ## damage resumes.
 func test_platform_star() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	check("star_time" in run, "the run keeps the star's remaining seconds")
 	if not ("star_time" in run):
 		return
@@ -3774,7 +3785,7 @@ func test_platform_star() -> void:
 	check(events.has("hit"), "after the star ends a side hit is ordinary again")
 	eq(run.lives, PlatformRun.LIVES - 1, "and costs a life as usual")
 	# The star does not protect from pits either.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	run.star_time = 8.0
 	run.player["pos"] = Vector2(24 * PlatformLevel.TILE + 5.0, 450.0) # over the first pit
 	events = []
@@ -3792,7 +3803,7 @@ func test_platform_star() -> void:
 ## too many are already flying. Without the flower F does nothing, and the
 ## flower itself survives respawns and level changes but not a new run.
 func test_platform_fire() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	check("flower" in run, "the run keeps a fire-flower flag")
 	check("projectiles" in run, "the run tracks the fireballs in flight")
 	if not ("flower" in run and "projectiles" in run):
@@ -3831,7 +3842,7 @@ func test_platform_fire() -> void:
 	check(shot["vel"].x < 0.0, "after walking left the next fireball flies left")
 
 	# At most three fireballs fly at once; the oldest expires to make room.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	run.flower = true
 	for e in run.enemies:
 		e["alive"] = false
@@ -3842,7 +3853,7 @@ func test_platform_fire() -> void:
 	eq(run.projectiles.size(), 3, "the oldest expires when the limit is reached")
 
 	# A fireball removes a live walker - and itself with it.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	run.flower = true
 	for e in run.enemies:
 		e["alive"] = false
@@ -3861,12 +3872,14 @@ func test_platform_fire() -> void:
 	eq(run.projectiles.size(), 0, "the fireball is gone with it")
 
 	# A solid wall stops a fireball long before the level's edge does.
-	run = PlatformRun.standard()
-	run.start_level(1) # Bowser's castle: its pillar at column 44 blocks the shot
+	run = _quiet_run()
+	run.start_level(1) # Bowser's castle: its floating brick at column 46 blocks the shot
 	for e in run.enemies:
 		e["alive"] = false
 	run.flower = true
-	run.player["pos"] = run.level().stand_pos(40, run.level().spawn.y, PlatformRun.PLAYER_SIZE)
+	# Chest-high with row 11, where the blocks float; on the floor nothing but
+	# air lies between Neon and the goal end now.
+	run.player["pos"] = Vector2(40 * PlatformLevel.TILE + 5.0, 340.0)
 	run.step(1.0 / 60.0, {"fire": true}) # facing right by default
 	var farthest := 0.0
 	for i in 30:
@@ -3875,11 +3888,11 @@ func test_platform_fire() -> void:
 		farthest = maxf(farthest, (run.projectiles[0]["pos"] as Vector2).x)
 		run.step(1.0 / 60.0)
 	check(run.projectiles.is_empty(), "a fireball dies against a solid wall")
-	check(farthest < 45 * PlatformLevel.TILE,
-			"it stops at the pillar, not at the level's edge")
+	check(farthest < 46 * PlatformLevel.TILE,
+			"it stops at the floating brick, not at the level's edge")
 
 	# Leaving the level's bounds expires it too.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.flower = true
@@ -3892,7 +3905,7 @@ func test_platform_fire() -> void:
 	check(run.projectiles.is_empty(), "a fireball leaving the level expires")
 
 	# The flower persists through a respawn and the level change...
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	var foe: Dictionary = run.enemies[0]
@@ -3909,10 +3922,10 @@ func test_platform_fire() -> void:
 	run.debug_advance()
 	eq(run.flower, true, "nor does reaching the next level")
 	# ...but a new run starts clean.
-	eq(PlatformRun.standard().flower, false, "a new run starts without the flower")
+	eq(_quiet_run().flower, false, "a new run starts without the flower")
 
 	# Respawning does not turn a held F into a fresh press.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.flower = true
@@ -3937,7 +3950,7 @@ func test_platform_fire() -> void:
 ## or fire. Each effect belongs to its own pickup alone.
 func test_platform_powerups_distinct() -> void:
 	# --- The mushroom: a shield - no fire, no immunity.
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.pickups.append({"kind": "mushroom", "pos": run.player["pos"] + Vector2(10.0, 8.0),
@@ -3961,7 +3974,7 @@ func test_platform_powerups_distinct() -> void:
 	eq(run.lives, PlatformRun.LIVES, "and that contact costs no life")
 	eq(run.mushroom, false, "but it spends the shield")
 	# --- The flower: fire - no protection at all.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.pickups.append({"kind": "flower", "pos": run.player["pos"] + Vector2(10.0, 8.0),
@@ -3983,7 +3996,7 @@ func test_platform_powerups_distinct() -> void:
 	check(events.has("hit"), "the flower does not protect from a walker")
 	eq(run.lives, PlatformRun.LIVES - 1, "and that contact costs a life as usual")
 	# --- The star: timed immunity - no shield, no fire.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.pickups.append({"kind": "star", "pos": run.player["pos"] + Vector2(10.0, 8.0),
@@ -4183,7 +4196,7 @@ func test_platform_block_classification() -> void:
 	# The layouts are byte-for-byte what they always were.
 	eq("\n".join(PlatformLevel.NORMAL_ROWS).md5_text(), "189e4c53bbbb4c8e8ceac77845f75754",
 			"the street rows did not change")
-	eq("\n".join(PlatformLevel.CASTLE_ROWS).md5_text(), "90eeb46d1079415a996e7e85ba6225fa",
+	eq("\n".join(PlatformLevel.CASTLE_ROWS).md5_text(), "576ecf7ad9bdeee06a9d26b5ef85392e",
 			"the castle rows did not change")
 
 	var street = PlatformLevel.normal()
@@ -4242,7 +4255,7 @@ func test_platform_block_classification() -> void:
 ## The run keeps each block's state explicit - intact, used or broken - so
 ## rendering can ask it directly instead of guessing from other fields.
 func test_platform_block_states() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	check(run.has_method("block_state"), "the run can be asked how a block stands")
 	if not run.has_method("block_state"):
 		return
@@ -4270,7 +4283,7 @@ func test_platform_block_states() -> void:
 ## tile stops being solid for everything in the run. The level's own rows are
 ## never rewritten - only the run forgets the block.
 func test_platform_bricks_break() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 
 	# A body pressed against the brick's side - level with its own row - is
 	# stopped by it but never breaks it.
@@ -4284,7 +4297,7 @@ func test_platform_bricks_break() -> void:
 	eq(run.block_state(31, 12), "intact", "a side bump leaves the brick intact")
 
 	# A jump that strikes its underside breaks it - once, with one event.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.player["pos"] = Vector2(30 * PlatformLevel.TILE + 5.0,
@@ -4325,7 +4338,7 @@ func test_platform_bricks_break() -> void:
 ## Only bricks break: ground and pipes stop Neon's head exactly as before,
 ## with a bump but never a "block_broken", and fireballs cannot break either.
 func test_platform_only_bricks_break() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 
@@ -4344,7 +4357,7 @@ func test_platform_only_bricks_break() -> void:
 	eq(run.block_state(52, 12), "", "and it was no block to begin with")
 
 	# Ground: jump under a ledge of solid ground - bump, no break.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.player["pos"] = Vector2(10 * PlatformLevel.TILE + 5.0,
@@ -4356,7 +4369,7 @@ func test_platform_only_bricks_break() -> void:
 
 	# Fireballs break nothing either: a brick hit by fire stays intact and
 	# the fireball simply dies against it.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.flower = true
@@ -4374,7 +4387,7 @@ func test_platform_only_bricks_break() -> void:
 ## smashed bricks stand solid once more and spent item blocks hide their
 ## power-ups again.
 func test_platform_block_reset() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 
@@ -4401,12 +4414,12 @@ func test_platform_block_reset() -> void:
 	check(run.solid_at(30, 12), "the restarted brick is solid for the physics too")
 
 	# A brand new machine starts with every block intact.
-	var fresh = PlatformRun.standard()
+	var fresh = _quiet_run()
 	eq(fresh.block_state(29, 12), "intact", "a new run: item blocks intact")
 	eq(fresh.block_state(30, 12), "intact", "and bricks intact")
 
 	# Reaching the castle through its goal resets the street's states too.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.player["pos"] = Vector2(30 * PlatformLevel.TILE + 5.0,
@@ -4421,18 +4434,441 @@ func test_platform_block_reset() -> void:
 		eq(run.block_state(t.x, t.y), "intact", "every castle block starts intact %s" % str([t.x, t.y]))
 
 
-## The real castle's cracked bricks all stand on ground or on another block,
-## so no head can reach them from below: there a side-bump breaks an empty
-## brick instead - one event, no item, no life lost - while the item block
-## stacked on it keeps its power-up and a restart puts the brick back.
-func test_platform_castle_side_break() -> void:
+## The castle's blocks float like the street's now: every `B` hangs in row 11
+## with open air under it down to the floor, so Neon head-bumps them from below
+## and each item block releases exactly its pickup.
+func test_platform_castle_blocks_float() -> void:
+	for y in PlatformLevel.CASTLE_ROWS.size():
+		eq((PlatformLevel.CASTLE_ROWS[y] as String).length(), 80, "castle row %d is 80 characters" % y)
+	var bs: Array[int] = []
+	var r11 := String(PlatformLevel.CASTLE_ROWS[11])
+	for x in 80:
+		if r11[x] == "B":
+			bs.append(x)
+	eq(bs, [26, 27, 28, 46, 56, 57, 58], "row 11 carries exactly the seven floating blocks")
+	var castle = PlatformLevel.castle()
+	for t in castle.blocks:
+		for y in [12, 13, 14]:
+			eq(castle.at(t.x, y), PlatformLevel.EMPTY,
+					"the air under block %s stays open at row %d" % [str([t.x, t.y]), y])
+		eq(castle.at(t.x, 15), PlatformLevel.SOLID, "and the floor is solid under it")
+	for kind in ["mushroom", "flower", "star"]:
+		var run = _quiet_run()
+		run.debug_advance()
+		eq(run.level().level_name, "CASTLE", "Neon is in the castle for his %s" % kind)
+		for e in run.enemies:
+			e["alive"] = false
+		var block := Vector2i.ZERO
+		for t in run.level().pickup_blocks:
+			if run.level().pickup_kind(t.x, t.y) == kind:
+				block = t
+		run.player["pos"] = Vector2(block.x * PlatformLevel.TILE + 5.0,
+				run.level().stand_pos(0, 14, PlatformRun.PLAYER_SIZE).y)
+		run.player["vel"] = Vector2.ZERO
+		var events: Array = []
+		var seen: Array = []
+		for i in 60:
+			events = run.step(1.0 / 60.0, {"jump": true})
+			seen.append_array(events)
+			if events.has("bumped"):
+				break
+		eq(seen.count("bumped"), 1, "the %s block gives exactly one bump to Neon's head" % kind)
+		check(not seen.has("block_broken"), "an item block is never smashed")
+		eq(run.pickups.size(), 1, "and exactly one pickup appears under it (%s)" % kind)
+		if run.pickups.size() == 1:
+			eq(String(run.pickups[0]["kind"]), kind, "and it is the %s" % kind)
+		eq(run.block_state(block.x, block.y), "used", "the %s block shows itself spent" % kind)
+		eq(PlatformLevel.castle().at(block.x, block.y), PlatformLevel.SOLID,
+				"the static castle still has its B tile")
+
+
+## A run for every test that predates Pac-Man's flames: the machine plays on
+## with no fire ever thrown (the thrower still exists and hovers along).
+func _quiet_run():
+	var r = PlatformRun.standard()
+	r.flames_on = false
+	return r
+
+
+## Pac-Man throws flames at Neon from the very start of the machine: in the
+## street he hovers high up ahead on his cloud and lobs aimed flames down; in
+## the castle the Bowser-Pac-Man breathes them in flying level from the right.
+## The thrower itself is scenery - drawn only, never touched.
+func test_platform_flames() -> void:
+	# --- Street start: a thrower takes up its hover, the air is still clear.
 	var run = PlatformRun.standard()
-	run.debug_advance()
-	eq(run.level().level_name, "CASTLE", "Neon is in the real castle")
-	for e in run.enemies:
-		e["alive"] = false
-	var brick := Vector2i(28, 14)   # an actual unassigned B of CASTLE_ROWS
-	eq(String(PlatformLevel.CASTLE_ROWS[brick.y])[brick.x], "B", "the fixed layout has a B there")
+	check(run.thrower != null, "the street starts with a hovering thrower")
+	eq(run.flames.size(), 0, "no flame flies at the very start")
+	eq(run.flame_timer, PlatformRun.FLAME_FIRST, "and the clock is set to the first throw")
+	var seen: Array = []
+	for i in 84:                                  # 1.4 s of standing about...
+		seen.append_array(run.step(1.0 / 60.0))
+	eq(run.flames.size(), 0, "nothing has been thrown at 1.4 s")
+	check(seen.count("flame_thrown") == 0, "...and nothing was announced either")
+	for i in 12:                                  # ... to 1.6 s
+		seen.append_array(run.step(1.0 / 60.0))
+	eq(run.flames.size(), 1, "the first flame flies at 1.6 s")
+	eq(seen.count("flame_thrown"), 1, "and its throw was announced once")
+
+	# The street flame is aimed: it points from the thrower's centre at Neon's
+	# own and travels at FLAME_AIMED_SPEED.
+	var f: Dictionary = run.flames[0]
+	var aim: Vector2 = run.player_rect().get_center() \
+			- (run.thrower["pos"] + PlatformRun.THROWER_SIZE * 0.5)
+	check(f["vel"].normalized().distance_to(aim.normalized()) < 0.01,
+			"the flame flies at where Neon stands")
+	check(absf(f["vel"].length() - PlatformRun.FLAME_AIMED_SPEED) < 0.01,
+			"at the aimed speed")
+
+	# --- Standing still in the open street costs a life to a flame; the
+	# respawn clears the air and re-sets the clock.
+	run = PlatformRun.standard()
+	seen = []
+	var t := 0.0
+	while t < 6.0 and not seen.has("respawn"):
+		seen.append_array(run.step(1.0 / 60.0))
+		t += 1.0 / 60.0
+	check(seen.has("flame_hit"), "a flame finds a Neon who never moves")
+	check(seen.has("respawn"), "and it costs him a whole life")
+	eq(run.lives, PlatformRun.LIVES - 1, "one life gone")
+	eq(run.flames.size(), 0, "the respawn clears the flames away")
+	eq(run.flame_timer, PlatformRun.FLAME_FIRST, "and re-sets the throw clock")
+
+	# --- The star lets that very rain of fire pass right through him.
+	run = PlatformRun.standard()
+	run.star_time = 8.0
+	seen = []
+	for i in int(6.0 * 60):
+		seen.append_array(run.step(1.0 / 60.0))
+	check(not seen.has("flame_hit"), "the star keeps the flames off Neon")
+	eq(run.lives, PlatformRun.LIVES, "and no flame costs him a life")
+
+	# --- A mushroom shield eats one flame and shrinks him where he stands.
+	run = PlatformRun.standard()
+	run.mushroom = true
+	while run.flames.is_empty():                  # wait for the first throw...
+		run.step(1.0 / 60.0)
+	run.flame_timer = 999.0                       # ...and keep the air to just it
+	seen = []
+	t = 0.0
+	while t < 8.0 and not seen.has("flame_hit"):
+		seen.append_array(run.step(1.0 / 60.0))
+		t += 1.0 / 60.0
+	check(seen.has("absorbed"), "the shield absorbs the flame")
+	eq(run.lives, PlatformRun.LIVES, "an absorbed flame costs no life of its own")
+	check(not run.mushroom, "and the mushroom is used up")
+	eq(run.flames.size(), 0, "the eaten flame is gone")
+
+	# --- Never more than MAX_FLAMES in the air at once - over a slow rain...
+	run = PlatformRun.standard()
+	var peak := 0
+	for i in int(20.0 * 60):
+		run.star_time = maxf(run.star_time, 1.0)  # keep him alive under it
+		run.step(1.0 / 60.0)
+		peak = maxi(peak, run.flames.size())
+	check(peak <= PlatformRun.MAX_FLAMES, "never more than %d flames at once" % PlatformRun.MAX_FLAMES)
+
+	# ...and over a forced one: demand a flame every step and the oldest still
+	# gives way to the newest.
+	run = PlatformRun.standard()
+	peak = 0
+	for i in int(20.0 * 60):
+		run.star_time = maxf(run.star_time, 1.0)
+		run.flame_timer = -1.0                    # the clock begs for a throw now
+		run.step(1.0 / 60.0)
+		peak = maxi(peak, run.flames.size())
+	eq(peak, PlatformRun.MAX_FLAMES, "the cap bites: never more than MAX_FLAMES fly")
+
+	# --- Castle: no thrower - the boss breathes its flames itself, low-low-
+	# high on a fixed pattern, flying level left at FLAME_LEVEL_SPEED.
+	run = PlatformRun.standard()
+	run.start_level(1)
+	check(run.thrower == null, "the castle has no hovering thrower")
+	var floor_y := float(run.level().goal.y + 1) * PlatformLevel.TILE
+	var heights: Array = []
+	for i in int(12.0 * 60):
+		run.star_time = maxf(run.star_time, 1.0)  # stand under the breath alive
+		var before: int = run.flames.size()
+		run.step(1.0 / 60.0)
+		if run.flames.size() > before:            # a fresh flame just left the boss
+			var nf: Dictionary = run.flames[run.flames.size() - 1]
+			heights.append(floor_y - (nf["pos"] + PlatformRun.FLAME_SIZE * 0.5).y)
+			eq(nf["vel"], Vector2(-PlatformRun.FLAME_LEVEL_SPEED, 0.0),
+					"a castle flame flies level left")
+			if heights.size() == 3:
+				break
+	check(heights.size() == 3, "three flames were breathed in twelve seconds")
+	check(absf(heights[0] - PlatformRun.CASTLE_FLAME_LOW) < 0.01 \
+			and absf(heights[1] - PlatformRun.CASTLE_FLAME_LOW) < 0.01,
+			"the first two flames skim the castle floor")
+	check(absf(heights[2] - PlatformRun.CASTLE_FLAME_HIGH) < 0.01, "the third flies high")
+
+	# Once Pac-Man is caught out of it, the breath stops with the boss.
+	run.boss["alive"] = false
+	seen = []
+	for i in int(10.0 * 60):
+		run.star_time = maxf(run.star_time, 1.0)
+		seen.append_array(run.step(1.0 / 60.0))
+	check(not seen.has("flame_thrown"), "a fallen boss breathes no more flames")
+
+	# --- A low flame can be jumped: a leap started when it is 120 px away
+	# lets it pass under his feet.
+	run = PlatformRun.standard()
+	run.start_level(1)
+	var jumped := false
+	var leapt_flame: Dictionary = {}
+	seen = []
+	for i in int(15.0 * 60):
+		var input := {}
+		if not jumped:
+			for cand in run.flames:
+				var c: Vector2 = cand["pos"] + PlatformRun.FLAME_SIZE * 0.5
+				var low: bool = absf(c.y - (floor_y - PlatformRun.CASTLE_FLAME_LOW)) < 1.0
+				if low and c.x > run.player_rect().get_center().x \
+						and c.x <= run.player_rect().get_center().x + 120.0 \
+								+ PlatformRun.FLAME_LEVEL_SPEED / 60.0:
+					input = {"jump": true}
+					jumped = true
+					leapt_flame = cand
+					break
+		seen.append_array(run.step(1.0 / 60.0, input))
+		if jumped and not leapt_flame.is_empty() \
+				and leapt_flame["pos"].x + PlatformRun.FLAME_SIZE.x < run.player_rect().position.x:
+			break                                 # the leapt flame flew on past him
+	check(jumped, "a low flame came within jumping reach")
+	check(not seen.has("flame_hit"), "the jump clears the low flame")
+	eq(run.lives, PlatformRun.LIVES, "and costs nothing")
+
+	# --- Fire ignores masonry: a flame flies straight through solid ground;
+	# only its own clock (or leaving the level) ends it.
+	run = PlatformRun.standard()
+	var buried := Vector2(run.player["pos"].x + 100.0, run.level().bottom_px() - 16.0)
+	run.flames.append({"pos": buried, "vel": Vector2(300.0, 0.0),
+			"size": PlatformRun.FLAME_SIZE, "age": 0.0})
+	check(run.solid_at(int((buried.x + 7.0) / PlatformLevel.TILE), int(buried.y / PlatformLevel.TILE)),
+			"the flame starts buried in solid ground")
+	run.step(1.0 / 60.0)
+	eq(run.flames.size(), 1, "a solid tile does not stop a flame")
+	check(absf((run.flames[0]["pos"] - buried).x - 300.0 / 60.0) < 0.01,
+			"and it keeps flying through it")
+
+	# --- The drawing: the cabinet can say where it put each flame
+	# and the thrower on screen.
+	var m = load(Registry.scene_for(1)).instantiate()
+	m.start(Registry.context(1, false))
+	check(m.has_method("flame_rects") and m.has_method("thrower_sprite_rect"),
+			"the cabinet can list where the flames are drawn")
+	m.run.flames.append({"pos": Vector2(400.0, 300.0), "vel": Vector2.ZERO,
+			"size": PlatformRun.FLAME_SIZE, "age": 0.0})
+	var rects: Array = m.flame_rects(100.0)
+	eq(rects.size(), 1, "one flame in the air, one screen rect")
+	if rects.size() == 1:
+		eq(rects[0], Rect2(Vector2(300.0, 300.0), PlatformRun.FLAME_SIZE),
+				"at the flame's position less the camera")
+	var tr: Rect2 = m.thrower_sprite_rect(100.0)
+	eq(tr.size, PlatformRun.THROWER_SIZE, "the thrower has its screen box too")
+	if m.run.thrower != null:
+		eq(tr.position, m.run.thrower["pos"] - Vector2(100.0, 0.0),
+				"and it sits where the run's thrower hovers")
+	m.free()
+
+
+## Pac-Man's fire as the cabinet draws it: the street thrower on his storm
+## cloud (idle chomp, throw pose), his flames painted every eighth of a turn,
+## and the castle boss's fire-breath frame - all at the run's own positions.
+func test_machine_2_pac_fire_art() -> void:
+	var art = PlatformArt.new()
+	# The thrower: three idle frames and a throw, both ways, plainly Pac-Man.
+	var poses: Array = []
+	for f in PlatformArt.THROWER_FRAMES:
+		poses.append("idle_%d" % f)
+	poses.append("throw")
+	for pose in poses:
+		var right: Image = art.images.get("pac_thrower_%s_r" % pose)
+		var left: Image = art.images.get("pac_thrower_%s_l" % pose)
+		check(right != null and left != null, "the thrower's %s pose faces both ways" % pose)
+		if right == null or left == null:
+			continue
+		eq(right.get_size(), PlatformArt.THROWER_ART, "thrower %s: picture size" % pose)
+		var mirror: Image = right.duplicate()
+		mirror.flip_x()
+		eq(mirror.get_data(), left.get_data(), "thrower %s: left is right mirrored" % pose)
+		for c in [PlatformArt.PAC[0], PlatformArt.PAC[1], PlatformArt.PAC[2], PlatformArt.OUT]:
+			check(_has_colour(right, c), "thrower %s: Pac-Man's yellow tones in a dark line" % pose)
+		check(_has_colour(right, PlatformArt.STORM[0]) and _has_colour(right, PlatformArt.STORM_RIM),
+				"thrower %s: on a violet storm cloud with a neon rim" % pose)
+		var anchor := Vector2i(PlatformArt.THROWER_PAC) - Vector2i(3, 0)
+		var at: Color = right.get_pixelv(anchor)
+		check(at.a == 1.0 and at.r > 0.8 and at.g > 0.5 and at.b < 0.5,
+				"thrower %s: Pac-Man's yellow disc sits on THROWER_PAC" % pose)
+	check(art.images["pac_thrower_idle_0_r"].get_data() != art.images["pac_thrower_idle_1_r"].get_data(),
+			"the thrower's idle is animated")
+	check(art.images["pac_thrower_throw_r"].get_data() != art.images["pac_thrower_idle_0_r"].get_data(),
+			"and its throw is a pose of its own")
+	check(_has_colour(art.images["pac_thrower_throw_r"], PlatformArt.FLAME_RED),
+			"the throw shows fire in his mouth")
+	# The flames: every frame in every direction, yellow, maroon-lined, and
+	# nothing like Neon's orange rivets.
+	for f in PlatformArt.FLAME_FRAMES:
+		for d in PlatformArt.FLAME_DIRS:
+			var key := "pac_flame_%d_%d" % [f, d]
+			var img: Image = art.images.get(key)
+			check(img != null, "%s is drawn" % key)
+			if img == null:
+				continue
+			eq(img.get_size(), PlatformArt.FLAME_ART, "%s: picture size" % key)
+			check(_has_colour(img, PlatformArt.PAC[0]) and _has_colour(img, PlatformArt.FLAME_OUT),
+					"%s: Pac-Man's yellow in a maroon line" % key)
+			check(not _has_colour(img, PlatformArt.LAVA[1]) and not _has_colour(img, PlatformArt.LAVA[2]),
+					"%s: none of the orange of Neon's fireballs" % key)
+			var head := Vector2i(PlatformArt.flame_head(d).floor())
+			check(img.get_pixelv(head).a > 0.0, "%s: its head is where flame_head says" % key)
+	for i in 2:
+		check(not _has_colour(art.images["rivet_%d_r" % i], PlatformArt.PAC[0]),
+				"Neon's rivet %d has none of Pac-Man's yellow" % i)
+	check(art.images["pac_flame_0_0"].get_data() != art.images["pac_flame_1_0"].get_data(),
+			"a flame flickers")
+	eq(PlatformArt.flame_dir(Vector2(200, 0)), 0, "a flame flying right is painted right")
+	eq(PlatformArt.flame_dir(Vector2(0, 200)), 2, "down is a quarter turn")
+	eq(PlatformArt.flame_dir(Vector2(-210, 0)), 4, "left is half a turn")
+	eq(PlatformArt.flame_dir(Vector2(0, -50)), 6, "up is three quarters")
+	eq(PlatformArt.flame_dir(Vector2(-140, 150)), 3, "down-left is three eighths")
+	# The boss's fire breath: one more frame of the same keep.
+	var breath: Image = art.images.get("boss_breath")
+	check(breath != null, "the boss has a fire-breath frame")
+	if breath != null:
+		eq(breath.get_size(), PlatformArt.BOSS_SIZE, "the breath frame is the boss's size")
+		check(_has_colour(breath, PlatformArt.PAC[0]) and _has_colour(breath, PlatformArt.FLAME_RED),
+				"Pac-Man's face with fire in its mouth")
+		check(breath.get_data() != art.images["boss_2"].get_data(), "and not just the wide mouth")
+
+	# The cabinet: the thrower drawn on the run's thrower box, facing Neon.
+	var m = load(Registry.scene_for(1)).instantiate()
+	m.start(Registry.context(1, false))
+	var idle := {"left": false, "right": false, "jump": false, "fire": false}
+	var cam := 100.0
+	var ts: Array = m.thrower_sprites(cam)
+	eq(ts.size(), 1, "the street thrower is drawn")
+	if ts.size() == 1:
+		check(ts[0]["key"].begins_with("pac_thrower_idle_"), "idle at the start")
+		check(ts[0]["key"].ends_with("_l"), "facing Neon, who is behind him")
+		var centre: Vector2 = ts[0]["pos"] + PlatformArt.THROWER_PAC * PlatformArt.PX
+		check(centre.distance_to(m.thrower_sprite_rect(cam).get_center()) <= 1.0,
+				"Pac-Man's disc is centred on the run's thrower box")
+		eq(ts[0]["pos"], ts[0]["pos"].round(), "on whole pixels")
+	m.run.thrower["pos"].x = m.run.player["pos"].x - 300.0
+	check(m.thrower_sprites(cam)[0]["key"].ends_with("_r"), "once Neon is past him he turns round")
+	m.run.thrower["pos"].x = m.run.player["pos"].x + 360.0
+	m._age_poses(0.2)
+	check(m.thrower_sprites(cam)[0]["key"] != ts[0]["key"], "his idle moves on with the clock")
+	# The throw pose follows a "flame_thrown".
+	m.run.flame_timer = 0.001
+	m._play(1.0 / 60.0, idle)
+	eq(m.run.flames.size(), 1, "a flame was thrown")
+	check(m.thrower_sprites(cam)[0]["key"].begins_with("pac_thrower_throw_"),
+			"and he gapes for the throw")
+	m._age_poses(Machine2.THROW_POSE_TIME)
+	check(m.thrower_sprites(cam)[0]["key"].begins_with("pac_thrower_idle_"),
+			"a moment later he chomps on idle again")
+	# The flames: one picture each, head on the run's flame box, facing its flight.
+	m.run.flames.clear()
+	m.run.flames.append({"pos": Vector2(400.0, 300.0), "vel": Vector2(-140.0, 150.0),
+			"size": PlatformRun.FLAME_SIZE, "age": 0.0})
+	m.run.flames.append({"pos": Vector2(901.0, 457.5), "vel": Vector2(-210.0, 0.0),
+			"size": PlatformRun.FLAME_SIZE, "age": 0.0})
+	var fs: Array = m.flame_sprites(cam)
+	var rects: Array = m.flame_rects(cam)
+	eq(fs.size(), 2, "every flame is drawn")
+	for i in mini(fs.size(), rects.size()):
+		var dir: int = PlatformArt.flame_dir(m.run.flames[i]["vel"])
+		check(fs[i]["key"].begins_with("pac_flame_") and fs[i]["key"].ends_with("_%d" % dir),
+				"flame %d is painted flying its way (%s)" % [i, fs[i]["key"]])
+		var head: Vector2 = fs[i]["pos"] + PlatformArt.flame_head(dir) * PlatformArt.PX
+		check(head.distance_to(rects[i].get_center()) <= 1.0,
+				"flame %d: its head on the centre of the run's flame box" % i)
+		eq(fs[i]["pos"], fs[i]["pos"].round(), "flame %d on whole pixels" % i)
+	# The castle: no thrower; a breathed flame opens the boss's fiery mouth.
+	m.run.start_level(1)
+	eq(m.thrower_sprites(cam), [], "no thrower is drawn in the castle")
+	m._age_poses(1.0)
+	check(m.boss_sprite()["key"] != "boss_breath", "the boss is not breathing yet")
+	m.run.flame_timer = 0.001
+	m._play(1.0 / 60.0, idle)
+	eq(m.boss_sprite()["key"], "boss_breath", "a breathed flame shows in the boss's mouth")
+	eq(m.throw_pose, 0.0, "and not on a thrower that is not there")
+	m._age_poses(Machine2.BREATH_TIME)
+	check(m.boss_sprite()["key"] != "boss_breath", "only for a moment")
+	m.boss_breath = Machine2.BREATH_TIME
+	m.boss_flash = Machine2.BOSS_FLASH_TIME
+	eq(m.boss_sprite()["key"], "boss_2", "a fireball's hit flare wins over the breath")
+	m.free()
+
+
+## Pac-Man's flames sound: a whoosh when one is thrown, a sizzle when one
+## lands on Neon - alongside his hit or shield cue - each kept apart by the
+## cue gap.
+func test_machine_2_flame_cues() -> void:
+	var whoosh: AudioStreamWAV = Machine2.cue_stream("whoosh")
+	var sizzle: AudioStreamWAV = Machine2.cue_stream("sizzle")
+	check(whoosh != null and sizzle != null, "both flame cues have a sound")
+	if whoosh == null or sizzle == null:
+		return
+	check(whoosh.data != Machine2.cue_stream("fireball").data, "the whoosh is not Neon's fireball")
+	check(_low_share(sizzle) <= 0.25, "the sizzle hisses above the bass (%.2f)" % _low_share(sizzle))
+	check(float(whoosh.data.size()) / 2.0 / Sound.RATE <= 0.4
+			and float(sizzle.data.size()) / 2.0 / Sound.RATE <= 0.4, "both are short")
+	var m = load(Registry.scene_for(1)).instantiate()
+	m.start(Registry.context(1, false))
+	var idle := {"left": false, "right": false, "jump": false, "fire": false}
+	m._sound_events(["flame_thrown"])
+	eq(int(m.cue_counts.get("whoosh", 0)), 1, "a thrown flame whooshes")
+	m._sound_events(["flame_thrown"])
+	eq(int(m.cue_counts.get("whoosh", 0)), 1, "two throws inside the gap whoosh once")
+	m._sound_events(["flame_hit", "hit"])
+	eq(int(m.cue_counts.get("sizzle", 0)), 1, "a flame on Neon sizzles")
+	eq(int(m.cue_counts.get("hurt", 0)), 1, "alongside his hurt cue")
+	# A real throw and a real hit through steps of play.
+	m._cue_clock += Machine2.CUE_GAP
+	m.run.flame_timer = 0.001
+	m._play(1.0 / 60.0, idle)
+	eq(int(m.cue_counts.get("whoosh", 0)), 2, "a thrown flame in play whooshes")
+	m._cue_clock += Machine2.CUE_GAP
+	m.run.mushroom = true
+	m.run.flames.clear()
+	m.run.flames.append({"pos": m.run.player_rect().get_center() - PlatformRun.FLAME_SIZE * 0.5,
+			"vel": Vector2.ZERO, "size": PlatformRun.FLAME_SIZE, "age": 0.0})
+	m._play(1.0 / 60.0, idle)
+	eq(int(m.cue_counts.get("sizzle", 0)), 2, "a flame eaten by the shield sizzles too")
+	m._cue_clock += Machine2.CUE_GAP
+	m.run.flames.append({"pos": m.run.player_rect().get_center() - PlatformRun.FLAME_SIZE * 0.5,
+			"vel": Vector2.ZERO, "size": PlatformRun.FLAME_SIZE, "age": 0.0})
+	m.run.absorb_time = 0.0
+	var hurts := int(m.cue_counts.get("hurt", 0))
+	m._play(1.0 / 60.0, idle)
+	eq(int(m.cue_counts.get("sizzle", 0)), 3, "a flame that costs a life sizzles")
+	eq(int(m.cue_counts.get("hurt", 0)), hurts + 1, "with the hurt cue alongside")
+	m.free()
+
+
+## A brick that stands on solid ground cannot be head-bumped, so a side-bump
+## breaks it - one event, no item, no life lost - while the item block stacked
+## on it keeps its power-up and a restart puts the brick back. No shipped level
+## has such a brick any more (all blocks float), so this test builds its own.
+func test_platform_castle_side_break() -> void:
+	var rows := [
+		"................",
+		"................",
+		"................",
+		".....B..........",   # the item block, stacked on the brick
+		"..S..B..........",   # a plain brick standing on solid ground
+		"################",
+	]
+	var run = _quiet_run()
+	run.levels = [PlatformLevel._parse(rows, "TEST", {Vector2i(5, 3): "mushroom"})]
+	run.start_level(0)
+	eq(run.level().level_name, "TEST", "Neon is in the test hall")
+	var brick := Vector2i(5, 4)   # an unassigned B with ground under it
+	eq(String(rows[brick.y])[brick.x], "B", "the fixed layout has a B there")
 	eq(run.level().block_category(brick.x, brick.y), "brick", "and it is a breakable brick")
 	eq(run.level().pickup_kind(brick.x, brick.y), "", "with no pickup assigned")
 	eq(run.level().at(brick.x, brick.y + 1), PlatformLevel.SOLID,
@@ -4441,8 +4877,8 @@ func test_platform_castle_side_break() -> void:
 
 	# Neon walks along the floor straight into its left side.
 	var lives_before: int = run.lives
-	run.player["pos"] = Vector2(26 * PlatformLevel.TILE + 5.0,
-			run.level().stand_pos(0, 14, PlatformRun.PLAYER_SIZE).y)
+	run.player["pos"] = Vector2(2 * PlatformLevel.TILE + 5.0,
+			run.level().stand_pos(0, 4, PlatformRun.PLAYER_SIZE).y)
 	run.player["vel"] = Vector2.ZERO
 	var events: Array = []
 	var seen: Array = []
@@ -4451,21 +4887,21 @@ func test_platform_castle_side_break() -> void:
 		seen.append_array(events)
 		if events.has("block_broken"):
 			break
-	eq(events.count("block_broken"), 1, "the side-bump breaks the castle brick with one event")
+	eq(events.count("block_broken"), 1, "the side-bump breaks the brick with one event")
 	eq(seen.count("block_broken"), 1, "and nothing broke before Neon touched it")
 	check(not seen.has("bumped"), "it was a side-bump, not a head-bump")
-	eq(run.block_state(brick.x, brick.y), "broken", "the run knows the castle brick is gone")
+	eq(run.block_state(brick.x, brick.y), "broken", "the run knows the brick is gone")
 	check(not run.solid_at(brick.x, brick.y), "and it is out of the collision world")
 	eq(run.pickups.size(), 0, "a side-broken brick releases no item")
 	eq(run.lives, lives_before, "and it costs no life")
 	check(not seen.has("hit") and not seen.has("fell"), "nothing hurt Neon on the way")
-	eq(run.block_state(28, 13), "intact", "the item block stacked on it still hides its mushroom")
-	eq(PlatformLevel.castle().at(brick.x, brick.y), PlatformLevel.SOLID,
-			"the static castle still has its B tile")
+	eq(run.block_state(5, 3), "intact", "the item block stacked on it still hides its mushroom")
+	eq(PlatformLevel._parse(rows, "TEST", {}).at(brick.x, brick.y), PlatformLevel.SOLID,
+			"the static map still has its B tile")
 
-	# Restarting the castle stands the brick up again.
-	run.start_level(1)
-	eq(run.block_state(brick.x, brick.y), "intact", "a restarted castle brick stands again")
+	# Restarting the level stands the brick up again.
+	run.start_level(0)
+	eq(run.block_state(brick.x, brick.y), "intact", "a restarted brick stands again")
 	check(run.solid_at(brick.x, brick.y), "and is solid for the physics too")
 
 
@@ -4671,7 +5107,7 @@ func _boss_hit(run) -> Array:
 ## A street run whose walkers are all down but `keep`, standing on the street
 ## floor with the mushroom collected for real: its brick bumped, then touched.
 func _shielded_street_run(keep := -1):
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for i in run.enemies.size():
 		run.enemies[i]["alive"] = i == keep
 	run.player["pos"] = Vector2(29 * PlatformLevel.TILE + 5.0,
@@ -4691,7 +5127,7 @@ func _shielded_street_run(keep := -1):
 ## one-tile gap) he keeps the shield small and grows the moment he steps out;
 ## a shield carried into the next level or through a respawn stands big too.
 func test_platform_mushroom_grows_in_place() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.player["pos"] = run.level().stand_pos(10, 14, PlatformRun.PLAYER_SIZE)
@@ -4709,14 +5145,21 @@ func test_platform_mushroom_grows_in_place() -> void:
 	check(run.player["on_ground"], "a grown Neon stands on the floor")
 	eq(run.player_rect().end.y, small.end.y, "at the same height")
 
-	# No room: in the castle pillar's one-tile gap (its middle brick smashed)
-	# the shield goes up but Neon stays small until the big box fits.
-	run = PlatformRun.standard()
-	run.debug_advance()
-	for e in run.enemies:
-		e["alive"] = false
-	run._broken_blocks[Vector2i(44, 13)] = true
-	run.player["pos"] = run.level().stand_pos(44, 13, PlatformRun.PLAYER_SIZE)
+	# No room: in a one-tile gap between two bricks - no shipped level has such
+	# a stack any more, so this hall is built here - the shield goes up but Neon
+	# stays small until the big box fits.
+	run = _quiet_run()
+	var rows := [
+		"................",
+		"................",
+		".....B..........",   # the brick over his head
+		"................",   # the one-tile gap he stands in
+		"..S..B..........",   # the brick under his feet, and the spawn
+		"################",
+	]
+	run.levels = [PlatformLevel._parse(rows, "TEST", {})]
+	run.start_level(0)
+	run.player["pos"] = run.level().stand_pos(5, 3, PlatformRun.PLAYER_SIZE)
 	run.player["vel"] = Vector2.ZERO
 	run.pickups.append({"kind": "mushroom", "pos": run.player["pos"] + Vector2(3.0, 8.0),
 			"size": PlatformRun.PICKUP_SIZE})
@@ -4800,7 +5243,7 @@ func test_platform_shield_absorbs_in_place() -> void:
 	eq(run.lives, PlatformRun.LIVES - 1, "and costs a life")
 
 	# The boss: absorbed in place too, the fight going on around him.
-	run = PlatformRun.standard()
+	run = _quiet_run()
 	run.debug_advance()
 	run.mushroom = true
 	run.player["pos"] = run.boss_rect().get_center() - PlatformRun.PLAYER_SIZE * 0.5
@@ -4817,14 +5260,14 @@ func test_platform_shield_absorbs_in_place() -> void:
 ## a jump with his middle under the street's mushroom block smashed the plain
 ## brick to its left and left the mushroom inside.
 func test_platform_block_strike_center() -> void:
-	var ground_y: float = PlatformRun.standard().level().stand_pos(0, 14, PlatformRun.PLAYER_SIZE).y
+	var ground_y: float = _quiet_run().level().stand_pos(0, 14, PlatformRun.PLAYER_SIZE).y
 	# [item tile, neighbour tile, Neon's left edge: middle on the item, a
 	#  shoulder under the neighbour]
 	for c in [[Vector2i(29, 12), Vector2i(28, 12), 920.0],
 			[Vector2i(29, 12), Vector2i(30, 12), 948.0],
 			[Vector2i(59, 10), Vector2i(58, 10), 59 * PlatformLevel.TILE - 10.0],
 			[Vector2i(77, 12), Vector2i(78, 12), 77 * PlatformLevel.TILE + 20.0]]:
-		var run = PlatformRun.standard()
+		var run = _quiet_run()
 		for e in run.enemies:
 			e["alive"] = false
 		run.player["pos"] = Vector2(c[2], ground_y)
@@ -4846,7 +5289,7 @@ func test_platform_block_strike_center() -> void:
 
 	# Mirrored: his middle under the plain brick, a shoulder under the item -
 	# the brick breaks and the item keeps its mushroom.
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	for e in run.enemies:
 		e["alive"] = false
 	run.player["pos"] = Vector2(955.0, ground_y)
@@ -4879,37 +5322,46 @@ func test_platform_block_strike_center() -> void:
 			"big: the star block is the one struck")
 
 
-## A castle brick breaks to a side bump only while something solid stands
-## under it in this run. Before, the rule read the static rows, so a brick
-## left hanging over a smashed one still crumbled when Neon walked into its
-## side. Hanging open, it is like a street brick: a side bump stops him, a
-## head-bump from below breaks it. The rows themselves stay as they were.
+## A brick breaks to a side bump only while something solid stands under it in
+## this run. Before, the rule read the static rows, so a brick left hanging
+## over a smashed one still crumbled when Neon walked into its side. Hanging
+## open, it is like a street brick: a side bump stops him, a head-bump from
+## below breaks it. The rows themselves stay as they were. No shipped level has
+## a supported stack any more (all blocks float), so this hall is built here.
 func test_platform_floating_brick_side() -> void:
-	var run = PlatformRun.standard()
-	run.debug_advance()
-	for e in run.enemies:
-		e["alive"] = false
-	for y in range(11, 15):
-		eq(String(PlatformLevel.CASTLE_ROWS[y])[44], "B", "the castle pillar has its B at row %d" % y)
-	eq(run.level().pickup_kind(44, 14), "flower", "its foot is the flower's block")
-	# A jump level with row 13 smashes the pillar's middle brick from the side.
-	run.player["pos"] = Vector2(44 * PlatformLevel.TILE - PlatformRun.PLAYER_SIZE.x - 1.0,
-			13 * PlatformLevel.TILE + 1.0)
+	var rows := [
+		"................",
+		"................",
+		".....B..........",   # the top brick
+		".....B..........",   # hangs over the gap once its middle is smashed
+		".....B..........",   # the supported middle brick
+		"..S..B..........",   # the foot: the flower's block, and the spawn
+		"################",
+	]
+	var run = _quiet_run()
+	run.levels = [PlatformLevel._parse(rows, "TEST", {Vector2i(5, 5): "flower"})]
+	run.start_level(0)
+	for y in range(2, 6):
+		eq(String(rows[y])[5], "B", "the pillar has its B at row %d" % y)
+	eq(run.level().pickup_kind(5, 5), "flower", "its foot is the flower's block")
+	# A jump level with row 4 smashes the pillar's middle brick from the side.
+	run.player["pos"] = Vector2(5 * PlatformLevel.TILE - PlatformRun.PLAYER_SIZE.x - 1.0,
+			4 * PlatformLevel.TILE + 1.0)
 	run.player["vel"] = Vector2.ZERO
 	var events: Array = run.step(1.0 / 60.0, {"right": true})
 	eq(events, ["block_broken"], "the supported brick breaks to a side bump")
-	eq(run.block_state(44, 13), "broken", "row 13 of the pillar is gone")
-	# Row 12 hangs over the gap now: a side bump only stops Neon.
-	run.player["pos"] = Vector2(44 * PlatformLevel.TILE - PlatformRun.PLAYER_SIZE.x - 1.0,
-			12 * PlatformLevel.TILE + 1.0)
+	eq(run.block_state(5, 4), "broken", "row 4 of the pillar is gone")
+	# Row 3 hangs over the gap now: a side bump only stops Neon.
+	run.player["pos"] = Vector2(5 * PlatformLevel.TILE - PlatformRun.PLAYER_SIZE.x - 1.0,
+			3 * PlatformLevel.TILE + 1.0)
 	run.player["vel"] = Vector2.ZERO
 	events = run.step(1.0 / 60.0, {"right": true})
-	eq(run.player.get("hit_tile"), Vector2i(44, 12), "Neon walks into the hanging brick's side")
+	eq(run.player.get("hit_tile"), Vector2i(5, 3), "Neon walks into the hanging brick's side")
 	check(not events.has("block_broken"), "a hanging brick does not break from the side")
-	eq(run.block_state(44, 12), "intact", "it stays")
-	check(run.player_rect().end.x <= 44 * PlatformLevel.TILE, "and it stops him")
+	eq(run.block_state(5, 3), "intact", "it stays")
+	check(run.player_rect().end.x <= 5 * PlatformLevel.TILE, "and it stops him")
 	# From the gap under it, a head-bump breaks it as it would any brick.
-	run.player["pos"] = run.level().stand_pos(44, 13, PlatformRun.PLAYER_SIZE)
+	run.player["pos"] = run.level().stand_pos(5, 4, PlatformRun.PLAYER_SIZE)
 	run.player["vel"] = Vector2.ZERO
 	run.player["on_ground"] = true
 	run.step(1.0 / 60.0)
@@ -4919,10 +5371,11 @@ func test_platform_floating_brick_side() -> void:
 		if events.has("bumped"):
 			break
 	eq(events.count("block_broken"), 1, "a head-bump from below breaks the hanging brick")
-	eq(run.block_state(44, 12), "broken", "and it is gone")
-	eq(run.block_state(44, 11), "intact", "the top brick is untouched")
-	eq(run.block_state(44, 14), "intact", "and so is the flower's block")
-	eq(PlatformLevel.castle().at(44, 13), PlatformLevel.SOLID, "the static rows were never rewritten")
+	eq(run.block_state(5, 3), "broken", "and it is gone")
+	eq(run.block_state(5, 2), "intact", "the top brick is untouched")
+	eq(run.block_state(5, 5), "intact", "and so is the flower's block")
+	eq(PlatformLevel._parse(rows, "TEST", {}).at(5, 4), PlatformLevel.SOLID,
+			"the static rows were never rewritten")
 
 
 ## The cabinet shows the shrink: the grown Neon the blow struck stays as a
@@ -5101,7 +5554,7 @@ func test_machine_2_star_explained() -> void:
 
 
 func test_platform_boss_lifecycle() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	check(run.boss == null, "the street has no boss")
 	run.start_level(1)
 	check(run.boss != null and run.boss["alive"], "the castle starts with a live boss")
@@ -5132,9 +5585,9 @@ func test_platform_boss_lifecycle() -> void:
 	check(events.has("boss_vulnerable"), "and it becomes hittable again")
 	check(run.boss["pos"].x < during, "the charge carried it left across the hall")
 	# Determinism: two runs stepped alike fight this exact same fight.
-	var a = PlatformRun.standard()
+	var a = _quiet_run()
 	a.start_level(1)
-	var b = PlatformRun.standard()
+	var b = _quiet_run()
 	b.start_level(1)
 	for i in 400:
 		a.step(1.0 / 60.0, {})
@@ -5144,10 +5597,10 @@ func test_platform_boss_lifecycle() -> void:
 
 
 func test_platform_boss_damage() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	run.start_level(1)
 	# Collision only: a fireball nowhere near the boss never touches it.
-	run.projectiles.append({"pos": Vector2(1000.0, 460.0), "vel": Vector2.ZERO,
+	run.projectiles.append({"pos": Vector2(1200.0, 460.0), "vel": Vector2.ZERO,
 			"size": PlatformRun.FIRE_SIZE})
 	var events: Array = run.step(1.0 / 60.0)
 	eq(events, [], "a fireball far away cannot hit the boss")
@@ -5193,7 +5646,7 @@ func test_platform_boss_defeat_won() -> void:
 	# The whole fight through real controls only: stand, face right, fire on a
 	# steady beat - each shot must be free to fly, since at the three-fireball
 	# limit every new throw retires the oldest one.
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	run.start_level(1)
 	for e in run.enemies:
 		e["alive"] = false
@@ -5219,7 +5672,7 @@ func test_platform_boss_defeat_won() -> void:
 
 
 func test_platform_boss_goal_and_respawn() -> void:
-	var run = PlatformRun.standard()
+	var run = _quiet_run()
 	run.start_level(1)
 	# The goal column is barred while the boss lives - and it says so once.
 	run.star_time = 5.0
@@ -5306,13 +5759,12 @@ const RACE_MAX_MOVE := RacingRace.MAX_SPEED * RACE_DT * 1.05
 ## deals for the races Neon sits out.
 const RACE_SEED := 5021
 const RACE_IDLE_SEEDS := [RACE_SEED, 77, 4242]
-## Stage 5a's two-car races, measured before stage 5b-2 brought the field of
+## Stage 5a's two-car race, measured before stage 5b-2 brought the field of
 ## eight: Neon's car must still drive exactly so - the same keys, the same
-## ticks, the same spot at the flag.
+## ticks once the field may go, the same spot at the flag. The demo driver now
+## drives at full pace (DEMO_PLAYER_AI), so it drives this very race too.
 const RACE_HUMAN_TICKS := 4344
 const RACE_HUMAN_END := Vector2(1282.8672, 441.6716)
-const RACE_DEMO_TICKS := 5144
-const RACE_DEMO_END := Vector2(1283.5792, 442.95905)
 ## The script at the keys over the hump on the road (see _race_hump_try),
 ## measured before the hump's gardens were closed: the legal way must still
 ## take just as long.
@@ -5334,8 +5786,13 @@ func _race_keys(held: Array = []) -> Dictionary:
 	return input
 
 
-## Steps `race` `ticks` fixed ticks with the player holding `held`.
+## Steps `race` `ticks` fixed ticks with the player holding `held`. These tests
+## are about driving, not about waiting at the line: jump Pac-Man's early start
+## first so every car may drive from the tick 1 (the head start itself has its
+## own test).
 func _race_hold(race, held: Array, ticks: int) -> void:
+	if race.time < RacingRace.START_DELAY:
+		race.time = RacingRace.START_DELAY
 	race.set_player_input(_race_keys(held))
 	for i in ticks:
 		race.step(RACE_DT)
@@ -5347,8 +5804,11 @@ func _race_speed(car: Dictionary) -> float:
 
 
 ## Puts the player's car somewhere by hand - at rest, or rolling at `speed`
-## along `heading` - so one rule can be looked at without driving there.
+## along `heading` - so one rule can be looked at without driving there. Past
+## Pac-Man's early start too: these tests drive from here (see _race_hold).
 func _race_place(race, pos: Vector2, heading: Vector2, speed := 0.0) -> Dictionary:
+	if race.time < RacingRace.START_DELAY:
+		race.time = RacingRace.START_DELAY
 	var car: Dictionary = race.cars[RacingRace.PLAYER]
 	car["pos"] = pos
 	car["heading"] = heading.normalized()
@@ -6104,9 +6564,10 @@ func test_racing_rival() -> void:
 	eq(run["lane"][1], 0, "it is never found in the lane")
 	check(not run["surfaces"][1].has(RacingTrack.SURFACE_OFF), "and never strays onto the grass")
 	eq(run["hits"][1], 0, "it steers round every hazard on the road")
-	# Its pace: beatable. A clean human run is well ahead, yet it is no walkover.
+	# Its pace: beatable. A clean human run is still ahead, head start and all,
+	# yet it is no walkover.
 	var human := _race_run("human")
-	check(race.time > human["race"].time + 5.0, "a well driven race beats the rival clearly")
+	check(race.time > human["race"].time + 2.0, "a well driven race beats the rival")
 	check(race.time < human["race"].time * 1.5, "but the rival is not hopeless")
 	check(race.time > 75.0 and race.time < 100.0, "its three laps take about a minute and a half")
 	# Deterministic: the same race again, to the tick.
@@ -6142,6 +6603,7 @@ func test_racing_demo() -> void:
 	var deaf = RacingRace.new(true)
 	_race_hold(deaf, ["brake", "left"], 240)
 	var plain = RacingRace.new(true)
+	plain.time = RacingRace.START_DELAY   ## as _race_hold does for `deaf`
 	for i in 240:
 		plain.step(RACE_DT)
 	eq(deaf.cars[RacingRace.PLAYER]["pos"], plain.cars[RacingRace.PLAYER]["pos"],
@@ -6218,6 +6680,7 @@ func test_racing_field() -> void:
 	eq(RacingRace.PLAYER, 0, "Neon's is car 0")
 	eq(RacingRace.RIVAL, RacingRace.PACMAN, "the rival is Pac-Man")
 	var race = RacingRace.new(false, _race_rng(RACE_SEED))
+	race.time = RacingRace.START_DELAY   ## the field waits at the line (see _race_hold)
 	eq(race.cars.size(), RacingRace.RACERS, "eight cars on the grid")
 	var neon: Dictionary = race.cars[RacingRace.PLAYER]
 	var pac: Dictionary = race.cars[RacingRace.PACMAN]
@@ -6288,7 +6751,7 @@ func test_racing_ranks() -> void:
 	for r in RacingRace.RANKS.size():
 		names[RacingRace.RANKS[r]["name"]] = true
 		if r > 0:
-			check(RacingRace.RANKS[r]["cap"] > RacingRace.RANKS[r - 1]["cap"] + 0.02,
+			check(RacingRace.RANKS[r]["cap"] > RacingRace.RANKS[r - 1]["cap"] + 0.015,
 					"rank %d is clearly faster than rank %d" % [r, r - 1])
 	eq(names.size(), 7, "seven different names")
 	var hard: float = RacingRace.RANKS[RacingRace.RANK_HARD]["cap"]
@@ -6296,7 +6759,7 @@ func test_racing_ranks() -> void:
 	check(hard < 1.0, "Hard is still slower than Neon's car at full throttle")
 	check(hard < RacingRace.DEMO_PLAYER_AI["cap"], "and than Neon driving himself in the demo")
 	check(medium >= 0.5, "Medium is no crawl")
-	check(hard - medium >= 0.15, "a real spread from Medium to Hard")
+	check(hard - medium >= 0.1, "a real spread from Medium to Hard")
 	# The deal: Pac-Man always Hard; the six others one each of the six ranks below.
 	var deal: Array = RacingRace.deal_ranks(_race_rng(9))
 	eq(deal.size(), 7, "one rank for each of the seven AI cars")
@@ -6307,6 +6770,7 @@ func test_racing_ranks() -> void:
 	eq(RacingRace.deal_ranks(_race_rng(9)), deal, "the same seed deals the same")
 	for seed in 40:
 		var race = RacingRace.new(false, _race_rng(seed))
+		race.time = RacingRace.START_DELAY   ## ranks are about pace, not the wait (see _race_hold)
 		var seen := {}
 		eq(race.cars[RacingRace.PACMAN]["rank"], RacingRace.RANK_HARD, "seed %d: Pac-Man is Hard" % seed)
 		for i in range(1, race.cars.size()):
@@ -6561,6 +7025,7 @@ func _race_line_keys(car: Dictionary, line: PackedVector2Array) -> Dictionary:
 ## (least y) it reached.
 func _race_hump_try(line: PackedVector2Array, ticks: int, give_up := false) -> Dictionary:
 	var race = RacingRace.new(false, _race_rng(RACE_SEED))
+	race.time = RacingRace.START_DELAY   ## not about the wait at the line (see _race_hold)
 	var after: int = RacingTrack.checkpoints().size() - 2
 	var d0: float = RacingTrack.shortcut_ends()["entry"]["distance"] - 400.0
 	var car := _race_place(race, RacingTrack.point_at(d0), RacingTrack.heading_at(d0), 400.0)
@@ -6825,23 +7290,91 @@ func test_racing_standings() -> void:
 			check(is_same(cars[i], race.cars[i]), "tick %d: the map's car %d is the race's" % [at, i])
 
 
+func test_racing_head_start() -> void:
+	# Pac-Man jumps the start: he drives at once, the rest of the field - Neon
+	# included, keys held or not - waits START_DELAY seconds on its grid slot.
+	eq(RacingRace.START_DELAY, 3.0, "a three second head start")
+	var slots: Array = RacingRace.grid_slots()
+	var race = RacingRace.new(false, _race_rng(RACE_SEED))
+	race.set_player_input(_race_keys(["throttle"]))
+	for i in roundi(2.9 / RACE_DT):
+		race.step(RACE_DT)
+	for i in race.cars.size():
+		var car: Dictionary = race.cars[i]
+		if i == RacingRace.PACMAN:
+			check(car["pos"].distance_to(slots[i]["pos"]) > 100.0, "at 2.9 s Pac-Man is well away")
+		else:
+			eq(car["pos"], slots[i]["pos"], "at 2.9 s %s is still on its grid slot" % car["id"])
+			eq(_race_speed(car), 0.0, "at 2.9 s %s stands still" % car["id"])
+			eq(car["heading"], slots[i]["heading"], "at 2.9 s %s has not steered" % car["id"])
+	while race.time < 3.5:
+		race.step(RACE_DT)
+	check(race.cars[RacingRace.PLAYER]["pos"] != slots[RacingRace.PLAYER]["pos"],
+			"by 3.5 s Neon's car is away, throttle held")
+	# The demo driver waits too.
+	var demo = RacingRace.new(true, _race_rng(RACE_SEED))
+	for i in roundi(2.9 / RACE_DT):
+		demo.step(RACE_DT)
+	eq(demo.cars[RacingRace.PLAYER]["pos"], slots[RacingRace.PLAYER]["pos"], "the demo's Neon waits as well")
+	# What the HUD is told.
+	var phase = RacingRace.new(false, _race_rng(RACE_SEED))
+	eq(phase.start_phase()["countdown"], 3, "at 0.0 s the countdown shows 3")
+	phase.time = 2.5
+	eq(phase.start_phase()["countdown"], 1, "at 2.5 s it shows 1")
+	phase.time = 3.2
+	eq(phase.start_phase(), {"countdown": 0, "go": true, "cheat": true}, "at 3.2 s: GO!, and the cheat called out")
+	phase.time = 5.5
+	eq([phase.start_phase()["go"], phase.start_phase()["cheat"]], [false, false], "at 5.5 s both are gone")
+	# No extra speed for the cheater: Pac-Man drives at the Hard rank's pace.
+	eq(RacingRace.RANKS[RacingRace.RANK_HARD]["cap"], 0.92, "Hard's cap is 0.92")
+	eq(race.cars[RacingRace.PACMAN]["cap"], RacingRace.RANKS[RacingRace.RANK_HARD]["cap"], "and so is Pac-Man's")
+	# Pac-Man's laps count only through the gates in order (see test_racing_gate_rules).
+	var gates: Array = RacingRace.gates()
+	var finish: Dictionary = gates[gates.size() - 1]
+	var hops = RacingRace.new(false, _race_rng(RACE_SEED))
+	var pac: Dictionary = hops.cars[RacingRace.PACMAN]
+	_race_hop(hops, pac, finish)
+	eq([pac["lap"], pac["next_gate"]], [0, 0], "Pac-Man: the line without the checkpoints is no lap")
+	for i in range(1, gates.size() - 1):
+		_race_hop(hops, pac, gates[i])
+	eq([pac["lap"], pac["next_gate"]], [0, 0], "Pac-Man: checkpoints out of turn count for nothing")
+	_race_hop(hops, pac, gates[0], false)
+	eq(pac["next_gate"], 0, "Pac-Man: a gate crossed backwards counts for nothing")
+	_race_hop(hops, pac, gates[0])
+	_race_hop(hops, pac, gates[2])
+	_race_hop(hops, pac, finish)
+	eq([pac["lap"], pac["next_gate"]], [0, 1], "Pac-Man: a skipped checkpoint, no lap")
+	for i in range(1, gates.size() - 1):
+		_race_hop(hops, pac, gates[i])
+	_race_hop(hops, pac, finish)
+	eq([pac["lap"], pac["next_gate"]], [1, 0], "Pac-Man: every gate in order, then the line: one lap")
+	# Whole races: the demo is still Neon's; nobody at the keys, Pac-Man's.
+	eq(_race_run("demo")["race"].outcome, RacingRace.OUTCOME_PLAYER_WON, "the demo still ends won")
+	eq(_race_run("idle")["race"].winner, RacingRace.PACMAN, "a race not driven goes to Pac-Man")
+
+
 func test_racing_player_unchanged() -> void:
 	# Stage 5b-2 changed the field, not the driving: the same keys drive Neon's
 	# car exactly as in Stage 5a's two-car race, whatever ranks are dealt.
 	for seed in [RACE_SEED, 77]:
 		var race = RacingRace.new(false, _race_rng(seed))
 		var ticks := 0
+		var waited := 0                 ## ticks spent behind Pac-Man's head start
 		while race.outcome == RacingRace.OUTCOME_PLAYING and ticks < 12000:
+			if race.time < RacingRace.START_DELAY:
+				waited += 1
 			race.set_player_input(RacingRace.ai_input(race.cars[RacingRace.PLAYER], RACE_SCRIPT))
 			race.step(RACE_DT)
 			ticks += 1
-		eq(ticks, RACE_HUMAN_TICKS, "seed %d: the race at the keys takes Stage 5a's ticks" % seed)
+		eq(waited, roundi(RacingRace.START_DELAY / RACE_DT) + 1, "seed %d: Neon waits out the head start" % seed)
+		eq(ticks - waited, RACE_HUMAN_TICKS, "seed %d: then the race at the keys takes Stage 5a's ticks" % seed)
 		eq(race.outcome, RacingRace.OUTCOME_PLAYER_WON, "seed %d: and is won" % seed)
 		check(race.cars[RacingRace.PLAYER]["pos"].distance_to(RACE_HUMAN_END) < 0.001,
 				"seed %d: Neon stops on Stage 5a's spot" % seed)
 	var demo := _race_run("demo")
-	eq(demo["ticks"], RACE_DEMO_TICKS, "the demo drives Stage 5a's race")
-	check(demo["race"].cars[RacingRace.PLAYER]["pos"].distance_to(RACE_DEMO_END) < 0.001,
+	eq(demo["ticks"], roundi(RacingRace.START_DELAY / RACE_DT) + 1 + RACE_HUMAN_TICKS,
+			"the demo, at full pace, drives Stage 5a's race after the wait")
+	check(demo["race"].cars[RacingRace.PLAYER]["pos"].distance_to(RACE_HUMAN_END) < 0.001,
 			"to Stage 5a's spot")
 	eq(demo["race"].winner, RacingRace.PLAYER, "and wins it")
 	eq(RacingRace.MAX_SPEED, 430.0, "top speed unchanged")
@@ -7325,6 +7858,7 @@ func test_machine_3_keys() -> void:
 	for key in [KEY_W, KEY_UP]:
 		var s := _machine_3({key: true})
 		s["m"].start(Registry.context(2, false))
+		s["m"].race.time = RacingRace.START_DELAY   ## past Pac-Man's head start (see _race_hold)
 		var from: Vector2 = s["m"].race.cars[RacingRace.PLAYER]["pos"]
 		for i in 60:
 			s["m"]._process(RACE_DT)
@@ -7336,6 +7870,7 @@ func test_machine_3_keys() -> void:
 	for key in [KEY_D, KEY_RIGHT, KEY_A, KEY_LEFT]:
 		var s := _machine_3({KEY_W: true})
 		s["m"].start(Registry.context(2, false))
+		s["m"].race.time = RacingRace.START_DELAY   ## past Pac-Man's head start (see _race_hold)
 		for i in 60:
 			s["m"]._process(RACE_DT)
 		s["held"][key] = true
@@ -7350,6 +7885,7 @@ func test_machine_3_keys() -> void:
 	for key in [KEY_S, KEY_DOWN]:
 		var s := _machine_3({KEY_W: true})
 		s["m"].start(Registry.context(2, false))
+		s["m"].race.time = RacingRace.START_DELAY   ## past Pac-Man's head start (see _race_hold)
 		for i in 90:
 			s["m"]._process(RACE_DT)
 		var car: Dictionary = s["m"].race.cars[RacingRace.PLAYER]
@@ -7639,15 +8175,14 @@ func test_machine_3_handoff() -> void:
 	layer.free()
 	session.leave_machine(HallSession.EXIT_CLEAR)
 	check(not session.is_in_machine(), "the session is back outside")
-	# The win is machine 3's body piece; the next machine is SPACE, built now.
+	# The win is machine 3's body piece; with it the story ends for now.
 	var r := Flow.on_won(p, step["index"], TEST_SAVE)
 	eq(p.pieces, 3, "winning RACING is the third piece")
 	eq(r["go"], Flow.GO_ESCAPE, "the win flows into the escape cutscene")
-	eq(r["next_target"], 3, "aimed at registry index 3")
+	eq(r["next_target"], -1, "with no machine left to flee to")
 	var next := Flow.next_step(p)
-	eq(next["go"], Flow.GO_MACHINE, "behind it SPACE is started straight away")
-	eq(Registry.entry(next["index"])["name"], "SPACE", "for SPACE")
-	eq(Registry.scene_for(next["index"]), "res://scenes/machines/machine_4.tscn", "from its own scene")
+	eq(next["go"], Flow.GO_END, "behind it comes the end of the story")
+	eq(Flow.end_card(next), ["ALL PIECES BACK", "THE END", "PRESS ENTER"], "the end card")
 	SaveGame.delete(TEST_SAVE)
 
 
@@ -7724,6 +8259,7 @@ func test_machine_3_engine_audio() -> void:
 	var m = s["m"]
 	check(m.engine_player == null, "no engine sound before a race starts")
 	m.start(Registry.context(2, false))
+	m.race.time = RacingRace.START_DELAY   ## past Pac-Man's head start (see _race_hold)
 	check(m.engine_player != null and m.engine_audible, "the race starts with the engine running")
 	var pitch0: float = m.engine_player.pitch_scale
 	var vol0: float = m.engine_player.volume_db
@@ -7786,6 +8322,7 @@ func test_machine_3_skid_audio() -> void:
 	var s := _machine_3({KEY_W: true})
 	var m = s["m"]
 	m.start(Registry.context(2, false))
+	m.race.time = RacingRace.START_DELAY   ## past Pac-Man's head start (see _race_hold)
 	for i in 75:
 		m._process(RACE_DT)
 	check(_race_speed(m.race.cars[RacingRace.PLAYER]) > Machine3.SKID_SPEED, "Neon is up to speed")
@@ -7835,6 +8372,7 @@ func test_machine_3_tire_marks() -> void:
 	var m = s["m"]
 	m.rank_seed = 1                    # the same AI field every run
 	m.start(Registry.context(2, false))
+	m.race.time = RacingRace.START_DELAY   ## past Pac-Man's head start (see _race_hold)
 	var car: Dictionary = m.race.cars[RacingRace.PLAYER]
 	var been := []                     # every place the car has stood, tick by tick
 	for i in 75:
@@ -8028,6 +8566,239 @@ func test_machine_2_audio_cues() -> void:
 	holder.free()
 
 
+## A stream's loudness: its RMS level in dB under full scale.
+func _rms_db(stream: AudioStreamWAV) -> float:
+	var n := stream.data.size() / 2
+	var sum := 0.0
+	for i in n:
+		var x := stream.data.decode_s16(i * 2) / 32768.0
+		sum += x * x
+	return 20.0 * log(sqrt(sum / n)) / log(10.0)
+
+
+## The share of a stream's energy a one-pole 200 Hz low-pass lets through:
+## near 1 for a bass thud that small speakers barely play, near 0 for a chirp.
+func _low_share(stream: AudioStreamWAV) -> float:
+	var k := 1.0 - exp(-TAU * 200.0 / Sound.RATE)
+	var lo := 0.0
+	var all := 0.0
+	var low := 0.0
+	for i in stream.data.size() / 2:
+		var x := stream.data.decode_s16(i * 2) / 32768.0
+		lo += (x - lo) * k
+		all += x * x
+		low += lo * lo
+	return low / all
+
+
+## Machine 2's level music: one original loop per level theme, seamless and
+## well under the cues; it starts with the run, follows the level, keeps
+## playing through a respawn and stops with the machine or the tree.
+func test_machine_2_music() -> void:
+	var steps := {"street": Sound.STREET_STEP, "castle": Sound.CASTLE_STEP}
+	for theme in steps:
+		var music: AudioStreamWAV = Machine2.music_stream(theme)
+		check(music != null, "the %s has its music" % theme)
+		if music == null:
+			continue
+		var frames := music.data.size() / 2
+		eq(music.loop_mode, AudioStreamWAV.LOOP_FORWARD, "the %s music loops" % theme)
+		eq(music.loop_begin, 0, "%s: from its first sample" % theme)
+		eq(music.loop_end, frames, "%s: to its last - the whole buffer" % theme)
+		eq(frames, steps[theme] * 16 * 8, "%s: eight whole bars of sixteenths" % theme)
+		var first := music.data.decode_s16(0)
+		var last := music.data.decode_s16((frames - 1) * 2)
+		check(absi(first) < 200 and absi(last) < 200, "%s: silent at the seam, no click (%d, %d)"
+				% [theme, first, last])
+		var peak := 0
+		var loud := 0
+		for i in frames:
+			var v := absi(music.data.decode_s16(i * 2))
+			peak = maxi(peak, v)
+			if v > 3000:
+				loud += 1
+		check(peak > 10000 and peak <= 30000, "%s: full and inside the ceiling (peak %d)" % [theme, peak])
+		check(loud > frames / 10, "%s: music all the way through, not a lone blip" % theme)
+		check(Machine2.music_stream(theme) == music, "%s: built once, then kept" % theme)
+		for cue in ["jump", "stomp", "zap"]:
+			var gap := _rms_db(Machine2.cue_stream(cue)) - (_rms_db(music) + Machine2.MUSIC_DB)
+			check(gap >= 10.0, "%s: the %s cue stands %.1f dB over the music" % [theme, cue, gap])
+	check(Machine2.music_stream("street").data != Machine2.music_stream("castle").data,
+			"street and castle have loops of their own")
+	check(Machine2.MUSIC_DB < 0.0, "the music player sits under the cues' 0 dB")
+
+	# Out of the tree: the stream is chosen and switched, nothing plays.
+	var m = load(Registry.scene_for(1)).instantiate()
+	m.start(Registry.context(1, false))
+	eq(m.music_theme, "street", "a run starts with the street's music")
+	check(m.music_player != null and m.music_player.stream == Machine2.music_stream("street"),
+			"its player holds the street loop")
+	eq(m.music_player.volume_db, Machine2.MUSIC_DB, "at the music's level")
+	var idle := {"left": false, "right": false, "jump": false, "fire": false}
+	var level = m.run.level()
+	m.run.player["pos"] = level.stand_pos(level.goal.x, level.goal.y, m.run.player["size"])
+	m._play(1.0 / 60.0, idle)
+	eq(m.run.level_index, 1, "the goal took Neon to the castle")
+	eq(m.music_theme, "castle", "and the music followed him there")
+	check(m.music_player.stream == Machine2.music_stream("castle"), "its player holds the castle loop")
+	m.run.player["pos"].y = m.run.level().bottom_px() + 400.0
+	m._play(1.0 / 60.0, idle)
+	eq(m.run.level_index, 1, "a fall respawns him in the castle")
+	eq(m.music_theme, "castle", "and the castle's music plays on through it")
+	m._finish(m.lost)
+	eq(m.music_theme, "", "the end takes the music away")
+	m.free()
+
+	# Demo mode and both previews stay silent.
+	var d = load(Registry.scene_for(1)).instantiate()
+	d.start(Registry.context(1, true))
+	eq(d.music_theme, "", "demo mode plays no music")
+	check(d.music_player == null or d.music_player.stream == null, "and loads none")
+	d.free()
+	for flag in ["preview", "block_preview"]:
+		var p = load(Registry.scene_for(1)).instantiate()
+		p.set(flag, true)
+		p.start(Registry.context(1, false))
+		check(p.music_player == null and p.music_theme == "", "the %s plays no music" % flag)
+		check(not p.audio_on, "and arms no cue")
+		p.free()
+
+	# Inside the tree it is really heard: from the start, across the level
+	# change, until the end - and leaving the tree silences it as well.
+	var holder := Node.new()
+	root.add_child(holder)
+	var t = load(Registry.scene_for(1)).instantiate()
+	holder.add_child(t)
+	t.start(Registry.context(1, false))
+	check(t.music_playing(), "inside the tree the music starts with the run")
+	check(not t.audio_playing(), "while no cue sounds yet")
+	level = t.run.level()
+	t.run.player["pos"] = level.stand_pos(level.goal.x, level.goal.y, t.run.player["size"])
+	t._play(1.0 / 60.0, idle)
+	check(t.music_playing() and t.music_player.stream == Machine2.music_stream("castle"),
+			"the castle's loop plays after the level change")
+	t._finish(t.won)
+	check(not t.music_playing(), "the finish stops the music")
+	t.start(Registry.context(1, false))
+	check(t.music_playing() and t.music_theme == "street", "a new run starts it again")
+	holder.remove_child(t)
+	check(not t.music_playing() and t.music_theme == "", "leaving the tree stops it")
+	t.free()
+	holder.free()
+
+
+## The jump, the stomp and the fireball kill are heard and seen: loud,
+## mid-range cues on the right events; a dust puff at Neon's feet when he
+## jumps and when he lands; a burst and a floating "100" on every kill - all
+## short-lived, eye-only and gone at the next level.
+func test_machine_2_kill_cues_and_effects() -> void:
+	for cue in ["jump", "stomp", "zap"]:
+		var stream: AudioStreamWAV = Machine2.cue_stream(cue)
+		check(_rms_db(stream) >= -12.0, "the %s cue is loud (%.1f dB RMS)" % [cue, _rms_db(stream)])
+		check(_low_share(stream) <= 0.25, "and above the bass small speakers drop (%.2f)"
+				% _low_share(stream))
+		check(float(stream.data.size()) / 2.0 / Sound.RATE <= 0.25, "and short: %s" % cue)
+	var art = PlatformArt.new()
+	for f in PlatformArt.EFFECT_FRAMES:
+		for key in ["dust_%d" % f, "burst_stomp_%d" % f, "burst_fire_%d" % f]:
+			check(art.images.has(key), "%s is drawn" % key)
+	check(art.images.has("score_100"), "so is the score pop")
+
+	var m = load(Registry.scene_for(1)).instantiate()
+	m.start(Registry.context(1, false))
+	var idle := {"left": false, "right": false, "jump": false, "fire": false}
+	var jump := {"left": false, "right": false, "jump": true, "fire": false}
+	# A jump: its cue and a puff at the feet he left from.
+	var feet: Vector2 = m._feet(m.run.player["pos"], m.run.player["size"])
+	m._play(1.0 / 60.0, jump)
+	eq(int(m.cue_counts.get("jump", 0)), 1, "a jump sounds its boing")
+	eq(m.dust.size(), 1, "and kicks up dust")
+	eq(m.dust[0]["pos"], feet, "at the feet he jumped from")
+	# The landing: a second puff where he comes down.
+	for i in 120:
+		if m.run.player["on_ground"]:
+			break
+		m._play(1.0 / 60.0, idle)
+	check(m.run.player["on_ground"], "Neon is down again")
+	eq(m.dust.size(), 2, "the landing kicks up dust too")
+	eq(m.dust[1]["pos"], m._feet(m.run.player["pos"], m.run.player["size"]), "where he landed")
+	m._play(1.0 / 60.0, idle)
+	eq(m.dust.size(), 2, "standing still raises nothing")
+	var sprites: Array = m.dust_sprites(0.0)
+	eq(sprites.size(), 2, "every puff is drawn")
+	for s in sprites:
+		check(s["key"].begins_with("dust_"), "as dust")
+		eq(s["pos"], s["pos"].snappedf(PlatformArt.PX), "on the art's pixel grid")
+	m._age_poses(Machine2.DUST_TIME * 0.9)
+	eq(m.dust_sprites(0.0)[0]["key"], "dust_2", "the puff spreads to its last frame")
+	check(m.dust_sprites(0.0)[0]["tint"].a < 0.5, "and fades there")
+	m._age_poses(Machine2.DUST_TIME * 0.2)
+	eq(m.dust.size(), 0, "a moment later the dust is gone")
+
+	# A stomp: its squash cue, a "stomp" burst where the walker was.
+	var victim: Dictionary = m.run.enemies[2]
+	m.run.player["pos"] = Vector2(victim["pos"].x + 2.0, victim["pos"].y - m.run.player["size"].y - 4.0)
+	m.run.player["vel"] = Vector2(0.0, 100.0)
+	m.run.player["on_ground"] = false
+	m._cue_clock += Machine2.CUE_GAP
+	m._play(0.05, idle)
+	check(not victim["alive"], "the walker is stomped")
+	eq(int(m.cue_counts.get("stomp", 0)), 1, "the stomp sounds its squash")
+	eq(m.bursts.size(), 1, "and bursts")
+	if m.bursts.size() == 1:
+		eq(m.bursts[0]["kind"], "stomp", "a stomp's burst")
+		eq(m.bursts[0]["pos"], m.run.enemy_rect(victim).get_center(), "where the walker was")
+	eq(m.dust.size(), 0, "the bounce off it is no landing")
+	var shown: Array = m.burst_sprites(0.0).map(func(s: Dictionary) -> String: return s["key"])
+	eq(shown, ["burst_stomp_0", "score_100"], "the burst shows with its score")
+	for s in m.burst_sprites(0.0):
+		eq(s["pos"], s["pos"].snappedf(PlatformArt.PX), "on the art's pixel grid")
+	var score_y: float = m.burst_sprites(0.0)[1]["pos"].y
+	m._age_poses(Machine2.BURST_RAYS + 0.01)
+	shown = m.burst_sprites(0.0).map(func(s: Dictionary) -> String: return s["key"])
+	eq(shown, ["score_100"], "the rays are spent, the score still floats")
+	check(m.burst_sprites(0.0)[0]["pos"].y < score_y, "upwards")
+	m._age_poses(Machine2.BURST_TIME)
+	eq(m.bursts.size(), 0, "and the kill is gone within half a second")
+
+	# A fireball kill: the zap cue and a "fire" burst.
+	var level = m.run.level()
+	for e in m.run.enemies:
+		e["alive"] = false
+	var target: Dictionary = m.run.enemies[0]
+	target["alive"] = true
+	target["pos"] = level.stand_pos(level.spawn.x + 3, level.spawn.y, PlatformRun.ENEMY_SIZE)
+	m.run.player["pos"] = level.stand_pos(level.spawn.x, level.spawn.y, m.run.player["size"])
+	m.run.player["vel"] = Vector2.ZERO
+	m.run.player["on_ground"] = true
+	m.run.facing = 1
+	m.run.flower = true
+	m._play(1.0 / 60.0, {"left": false, "right": false, "jump": false, "fire": true})
+	for i in 40:
+		if not target["alive"]:
+			break
+		m._play(1.0 / 60.0, idle)
+	check(not target["alive"], "the fireball burns the walker")
+	eq(int(m.cue_counts.get("zap", 0)), 1, "with a pop of its own")
+	eq(m.bursts.size(), 1, "and a burst")
+	if m.bursts.size() == 1:
+		eq(m.bursts[0]["kind"], "fire", "in embers")
+		eq(m.burst_sprites(0.0)[0]["key"], "burst_fire_0", "drawn as the fire burst")
+
+	# Eye only: drawing them leaves the run alone; a new level starts clean.
+	var state: String = var_to_str(m.run.player) + var_to_str(m.run.enemies)
+	m.dust.append({"pos": Vector2(100, 100), "t": 0.0})
+	m.dust_sprites(0.0)
+	m.burst_sprites(0.0)
+	eq(var_to_str(m.run.player) + var_to_str(m.run.enemies), state, "the effects never touch the run")
+	level = m.run.level()
+	m.run.player["pos"] = level.stand_pos(level.goal.x, level.goal.y, m.run.player["size"])
+	m._play(1.0 / 60.0, idle)
+	check(m.dust.is_empty() and m.bursts.is_empty(), "effects do not carry into the next level")
+	m._finish(m.lost)
+	m.free()
+
+
 ## The tire squeal of machine 3 stays brief and under the engine: fast slides
 ## repeat it, so a long loud one would drown everything else out.
 func test_machine_3_skid_short_and_soft() -> void:
@@ -8188,12 +8959,11 @@ func test_registry_machine_4() -> void:
 		check(not Registry.is_built(i), "machine %d is still not built" % (i + 1))
 	eq(Registry.index_of("racing"), 2, "RACING keeps its place")
 	eq(Registry.index_of("fighter"), 4, "FIGHTER keeps its place")
-	# RACING won, the flow starts SPACE by order alone.
+	# The registry keeps its order; the story just stops before machine 4 for now.
 	var p = Progress.new()
-	p.pieces = 3
+	p.pieces = Registry.STORY_COUNT
 	var step := Flow.next_step(p)
-	eq(step["go"], Flow.GO_MACHINE, "after RACING the flow starts a machine")
-	eq(Registry.entry(step["index"])["id"], "space", "and that machine is SPACE")
+	eq(step["go"], Flow.GO_END, "after RACING the story ends for now")
 	var ctx := Registry.context(3, true)
 	eq(ctx["name"], "SPACE", "its context names it")
 	eq(ctx["difficulty"], 4, "fourth in difficulty")

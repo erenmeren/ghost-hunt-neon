@@ -109,6 +109,15 @@ const SPARKS := [
 	["", "", "..y.y", "...w", "..y.y"],
 ]
 const CHAIN_RING := ["..llll", ".li..id", ".l....d", ".l....d", ".i....d", ".id..dd", "..dddd"]
+## The effects' pictures (eye only): Neon's dust puff, the burst of a kill and
+## its floating score. Kept clear of Neon's cyan and Pac-Man's yellow: cream
+## dust, a white-and-plug-pink burst for a stomp, embers for a fireball kill.
+const EFFECT_FRAMES := 3
+const DUST_ART := Vector2i(22, 8)
+const BURST_ART := Vector2i(15, 15)
+const BURST_TONES := {"stomp": [WHITE, Color("fff4d6"), Color("ff8a8f")],      ## core, rays, tips
+		"fire": [Color("ffc46a"), Color("ff7a1a"), Color("d9400e")]}
+const SCORE_100 := ["", "..w..www.www", ".ww..w.w.w.w", "..w..w.w.w.w", "..w..w.w.w.w", ".www.www.www"]
 
 # The power-ups are parts of the same machine as the plugs and conduits:
 # porcelain, steel, copper and the ember ramp, never cyan, never yellow.
@@ -239,6 +248,23 @@ const RIVET := [
 	[".eee", "eeccf", "eecfr", "eeffr", ".frr"],
 ]
 
+## Pac-Man's own fire (machine 2's flames): in the street he rides a small
+## neon-storm cloud - violet thunderhead, a pink-lit rim, sparks crackling under
+## it - and chomps at Neon from up there; his flames are his own yellow, hot
+## white at the heart, licked by red tongues inside a maroon line, so they
+## never pass for Neon's orange rivets.
+const THROWER_ART := Vector2i(30, 30)
+const THROWER_PAC := Vector2(15.0, 10.0)    ## the centre of Pac-Man's disc on the thrower picture
+const THROWER_FRAMES := 3                   ## idle frames; "pac_thrower_throw" is the throw
+const STORM := [Color("5a4a8a"), Color("8a78c0"), Color("35285e")]   ## the cloud: base, lit, shaded
+const STORM_RIM := Color("ff6ad0")          ## its neon edge
+const FLAME_ART := Vector2i(14, 14)
+const FLAME_FRAMES := 3
+const FLAME_DIRS := 8                       ## the flame is painted flying every eighth of a turn
+const FLAME_REACH := 3.0                    ## art px from the picture's centre forward to the head
+const FLAME_OUT := Color("5a0a22")          ## the flame's maroon line
+const FLAME_RED := Color("d92a3a")          ## the red of its tongues
+
 const NEON_SIZE := Vector2i(20, 20)
 const PLUG_SIZE := Vector2i(22, 16)
 const BOSS_SIZE := Vector2i(58, 64)
@@ -256,9 +282,11 @@ func _init() -> void:
 	_build_powerups()
 	_build_goal()
 	_build_boss()
+	_build_pac_fire()
 	_build_underground()
 	_build_street_backdrop()
 	_build_castle_backdrop()
+	_build_effects()
 
 
 ## The screen size of a picture.
@@ -966,6 +994,7 @@ func _build_boss() -> void:
 	_add("boss_0", _boss(6.0, 0))
 	_add("boss_1", _boss(22.0, 0))
 	_add("boss_2", _boss(40.0, 1))
+	_add("boss_breath", _boss(46.0, 1, true))
 
 
 func _stone(img: Image) -> void:
@@ -995,7 +1024,7 @@ func _boss_arm(cx: int, lift: int, chain: bool) -> Image:
 	return img
 
 
-func _boss(mouth_deg: float, lift: int) -> Image:
+func _boss(mouth_deg: float, lift: int, breath := false) -> Image:
 	var img := _new(BOSS_SIZE.x, BOSS_SIZE.y)
 	var legs := _new(BOSS_SIZE.x, BOSS_SIZE.y)
 	_box(legs, 17, 50, 8, 9, KEEP[0])
@@ -1027,7 +1056,7 @@ func _boss(mouth_deg: float, lift: int) -> Image:
 	_box(body, 40, 0, 6, 1, VIOLET[1])
 	_box(body, 40, 2, 4, 1, VIOLET[2])
 	_put(body, 45, 2, CLEAR)
-	_face(body, 26.0, 36.0, mouth_deg)
+	_face(body, 26.0, 36.0, mouth_deg, breath)
 	_outline(body, OUT)
 	_stamp(img, body)
 	_stamp(img, _boss_arm(8, lift, false))
@@ -1035,8 +1064,9 @@ func _boss(mouth_deg: float, lift: int) -> Image:
 
 
 ## Pac-Man in the keep's round gate: a yellow disc, its wedge mouth opening
-## towards Neon (left), one small eye above it.
-func _face(img: Image, cx: float, cy: float, mouth_deg: float) -> void:
+## towards Neon (left), one small eye above it. With `breath` the mouth is full
+## of fire: white-hot at the back, Pac-Man's yellow, red at the lips.
+func _face(img: Image, cx: float, cy: float, mouth_deg: float, breath := false) -> void:
 	_disc(img, cx, cy, 13.6, KEEP[2])
 	var half := deg_to_rad(mouth_deg)
 	for y in range(int(cy) - 14, int(cy) + 15):
@@ -1051,7 +1081,11 @@ func _face(img: Image, cx: float, cy: float, mouth_deg: float) -> void:
 			elif r > 11.2:
 				img.set_pixel(x, y, OUT)
 			elif absf(angle_difference(d.angle(), PI)) < half:
-				img.set_pixel(x, y, EMBER_HI if r < 2.2 else (EMBER if r < 4.6 else MAW))
+				if breath:
+					img.set_pixel(x, y, WHITE if r < 3.2 else (PAC[1] if r < 6.0
+							else (PAC[0] if r < 8.6 else FLAME_RED)))
+				else:
+					img.set_pixel(x, y, EMBER_HI if r < 2.2 else (EMBER if r < 4.6 else MAW))
 			else:
 				var lit := d.x * 0.6 + d.y * 0.8
 				img.set_pixel(x, y, PAC[1] if lit < -6.5 else (PAC[2] if lit > 6.5 else PAC[0]))
@@ -1060,6 +1094,110 @@ func _face(img: Image, cx: float, cy: float, mouth_deg: float) -> void:
 	for p in [Vector2i(-7, -8), Vector2i(-6, -8), Vector2i(-5, -9), Vector2i(-4, -9),
 			Vector2i(-3, -10), Vector2i(-2, -10)]:
 		img.set_pixel(int(cx) + p.x, int(cy) + p.y, MAW)
+
+
+# ------------------------------------------------------------ Pac-Man's fire
+
+## Pac-Man's own fire, eye only: the street thrower on its storm cloud
+## ("pac_thrower_idle_0..2" and "pac_thrower_throw", each "_r" with the mouth
+## to the right and down, "_l" mirrored) and his flames ("pac_flame_<frame>_<dir>",
+## the flame flying towards `dir` eighths of a turn from the right, clockwise).
+func _build_pac_fire() -> void:
+	for f in THROWER_FRAMES:
+		_add_facing("pac_thrower_idle_%d" % f, _thrower(f, false))
+	_add_facing("pac_thrower_throw", _thrower(0, true))
+	for f in FLAME_FRAMES:
+		for d in FLAME_DIRS:
+			_add("pac_flame_%d_%d" % [f, d], _pac_flame(f, d))
+
+
+## The eighth of a turn a flame flying with `vel` is painted for (0 = right,
+## 2 = down, 4 = left, 6 = up).
+static func flame_dir(vel: Vector2) -> int:
+	return posmod(roundi(vel.angle() / (TAU / FLAME_DIRS)), FLAME_DIRS)
+
+
+## Where the flame's head sits on its picture for direction `dir` (art pixels):
+## the point the machine puts on the centre of the flame's box.
+static func flame_head(dir: int) -> Vector2:
+	return Vector2(FLAME_ART) * 0.5 + Vector2.RIGHT.rotated(dir * TAU / FLAME_DIRS) * FLAME_REACH
+
+
+## Pac-Man on his storm cloud, facing right. Idle he chomps (mouth wide, nearly
+## shut, wide) while the cloud bobs and sparks under it; throwing, his mouth
+## gapes full of fire and the cloud kicks down and crackles.
+func _thrower(frame: int, throw: bool) -> Image:
+	var img := _new(THROWER_ART.x, THROWER_ART.y)
+	var c := THROWER_PAC
+	var half := deg_to_rad(50.0 if throw else [30.0, 8.0, 30.0][frame])
+	var aim := deg_to_rad(20.0)                       # towards Neon: ahead and below
+	for y in THROWER_ART.y:
+		for x in THROWER_ART.x:
+			var d := Vector2(x + 0.5, y + 0.5) - c
+			var r := d.length()
+			if r > 7.6:
+				continue
+			if absf(angle_difference(d.angle(), aim)) < half:
+				if throw and r > 1.2 and r < 4.8:         # the flame being born in his throat
+					img.set_pixel(x, y, WHITE if r < 2.4 else (EMBER_HI if r < 3.6 else FLAME_RED))
+				continue
+			var lit := d.x * 0.6 + d.y * 0.8
+			img.set_pixel(x, y, PAC[1] if lit < -3.8 else (PAC[2] if lit > 3.8 else PAC[0]))
+	_box(img, 16, 5, 2, 2, MAW)                       # the eye, under an angry brow
+	_put(img, 16, 5, WHITE)
+	for p in [Vector2i(13, 3), Vector2i(14, 3), Vector2i(15, 4), Vector2i(16, 4), Vector2i(17, 4)]:
+		_put(img, p.x, p.y, MAW)
+	_outline(img, OUT)
+
+	var cloud := _new(THROWER_ART.x, THROWER_ART.y)
+	var bob: int = 3 + (1 if throw else [0, 1, 0][frame])
+	for b in [[5.0, 19.0, 3.6], [10.5, 16.0, 4.6], [16.5, 17.5, 4.0], [22.0, 16.5, 4.2], [26.0, 19.5, 3.4]]:
+		_disc(cloud, b[0], b[1] + bob, b[2], STORM[0])
+	_box(cloud, 3, 20 + bob, 25, 3, STORM[0])
+	_box(cloud, 0, 23 + bob, THROWER_ART.x, 4, CLEAR)   # a flat underside
+	_bevel(cloud, STORM, 1, 2)
+	var top: Image = cloud.duplicate()
+	for y in THROWER_ART.y:                           # the neon rim along its top
+		for x in THROWER_ART.x:
+			if top.get_pixel(x, y).a > 0.0 and (y == 0 or top.get_pixel(x, y - 1).a == 0.0):
+				cloud.set_pixel(x, y, STORM_RIM)
+	_outline(cloud, OUT)
+	_stamp(img, cloud)
+	# Sparks under the cloud: light only, no outline.
+	var bolts: Array = [[], [8], [20], [7, 21]][3 if throw else frame]   # under the cloud's rim
+	for bx in bolts:
+		var y0: int = 23 + bob
+		for p in [Vector2i(0, 0), Vector2i(0, 1), Vector2i(-1, 1), Vector2i(-1, 2)]:
+			_put(img, bx + p.x, y0 + p.y, WHITE)
+		_put(img, bx + 1, y0, VIOLET[1])
+		_put(img, bx - 2, y0 + 2, VIOLET[1])
+	return img
+
+
+## One of Pac-Man's flames flying towards `dir`: a round yellow head, white-hot
+## at its front, trailing tongues that cool from yellow to red, all inside a
+## maroon line - with a loose ember or two behind it. The tongues sway from
+## frame to frame.
+func _pac_flame(frame: int, dir: int) -> Image:
+	var img := _new(FLAME_ART.x, FLAME_ART.y)
+	var d := Vector2.RIGHT.rotated(dir * TAU / FLAME_DIRS)
+	var side := Vector2(-d.y, d.x)
+	var head := flame_head(dir)
+	var sway: Array = [[0.0, 0.7, -0.7, 0.9], [0.0, -0.6, 0.8, -0.8], [0.0, 0.2, -0.3, 0.1]][frame]
+	var tones := [PAC[0], PAC[2], FLAME_RED, FLAME_RED]
+	for k in [4, 3, 2, 1]:                            # the tongues, back to front
+		var at: Vector2 = head - d * (k * 1.8) + side * sway[k - 1]
+		_disc(img, at.x, at.y, 2.9 - 0.45 * k, tones[k - 1])
+	_disc(img, head.x, head.y, 3.4 + 0.2 * (frame % 2), PAC[0])
+	_disc(img, head.x + d.x * 0.5, head.y + d.y * 0.5, 2.2, PAC[1])
+	_disc(img, head.x + d.x * 0.9, head.y + d.y * 0.9, 1.1, WHITE)
+	var lick: Vector2 = head - d * 1.4 + side * (3.3 if frame == 0 else (-3.3 if frame == 1 else 0.0))
+	if frame < 2:                                     # a tongue licking out at one side
+		_put(img, int(floor(lick.x)), int(floor(lick.y)), FLAME_RED)
+	_outline(img, FLAME_OUT)
+	var ember: Vector2 = head - d * (9.0 + frame * 0.8) + side * (1.5 - frame * 1.5)
+	_put(img, int(floor(ember.x)), int(floor(ember.y)), Color(FLAME_RED, 0.8))
+	return img
 
 
 # ---------------------------------------------------- under the floor, pits
@@ -1365,4 +1503,53 @@ func _chain(links: int) -> Image:
 	_box(img, 2, links * 12 + 2, 6, 1, IRON[1])
 	_box(img, 7, links * 12 + 2, 1, 7, IRON[2])
 	_outline(img, Color("120e22"))
+	return img
+
+
+# ------------------------------------------------------------------ effects
+
+## The cabinet's little moments, three frames each: "dust_0..2" (two puffs
+## kicked out to the sides of Neon's feet, spreading and thinning),
+## "burst_stomp_0..2" and "burst_fire_0..2" (a star of rays flying out from a
+## walker's centre) and "score_100" (the points it was worth, in chunky digits).
+func _build_effects() -> void:
+	for f in EFFECT_FRAMES:
+		_add("dust_%d" % f, _dust(f))
+		for kind in BURST_TONES:
+			_add("burst_%s_%d" % [kind, f], _burst(f, BURST_TONES[kind]))
+	_add("score_100", _sprite(SCORE_100, Vector2i(13, 7), {"w": WHITE}, "", OUT))
+
+
+func _dust(frame: int) -> Image:
+	var img := _new(DUST_ART.x, DUST_ART.y)
+	var spread: float = 3.0 + 2.5 * frame
+	var r: float = [1.6, 2.4, 1.8][frame]
+	for side in [-1.0, 1.0]:
+		_disc(img, DUST_ART.x * 0.5 + side * spread, 5.0 - 0.5 * frame, r, CLOUD[0])
+		if frame > 0:                       # a smaller puff trailing each one
+			_disc(img, DUST_ART.x * 0.5 + side * (spread - 2.5), 5.5 - frame, r * 0.6, CLOUD[0])
+	_bevel(img, CLOUD)
+	_outline(img, CLOUD[2])
+	return img
+
+
+## Eight rays out of the centre: a bright core with short rays, then long
+## rays with hot tips, then only the tips, scattered furthest.
+func _burst(frame: int, tones: Array) -> Image:
+	var img := _new(BURST_ART.x, BURST_ART.y)
+	var c := Vector2i(BURST_ART.x / 2, BURST_ART.y / 2)
+	var reach: Array = [[2, 3], [3, 5], [6, 6]][frame]     ## axial rays: from, to
+	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+			Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+		var diag: bool = d.x != 0 and d.y != 0
+		var from: int = reach[0] - (1 if diag and frame < 2 else 0) - (2 if diag and frame == 2 else 0)
+		var to: int = reach[1] - (2 if diag else 0)
+		for k in range(from, to + 1):
+			_put(img, c.x + d.x * k, c.y + d.y * k, tones[2] if k == to else tones[1])
+	if frame == 0:
+		for d in [Vector2i.ZERO, Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+			_put(img, c.x + d.x, c.y + d.y, tones[0])
+	elif frame == 1:
+		_put(img, c.x, c.y, tones[0])
+	_outline(img, OUT)
 	return img

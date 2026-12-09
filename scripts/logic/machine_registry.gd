@@ -10,6 +10,7 @@ const HuntState = preload("res://scripts/logic/hunt_state.gd")
 const PLACEHOLDER_SCENE := "res://scenes/machines/placeholder.tscn"
 ## Machines 1..6 stand in the main hall; the last one is in the basement.
 const HALL_COUNT := 6
+const STORY_COUNT := 3  ## machines in the story for now; the rest come later
 
 const MACHINES := [
 	{"id": "pacman", "name": HuntState.PREY_NAME, "color": Color(1.0, 0.86, 0.1),

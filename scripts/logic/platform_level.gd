@@ -47,27 +47,26 @@ const CASTLE_ROWS := [
 	"................................................................................",
 	"................................................................................",
 	"................................................................................",
-	"............................................B...........E.......................",
-	"....................---.....E....----....--.B...........BB...-----..............",
-	"............................BB..............B...........BB......................",
-	"..S............E............BB..............B..E........BB..........E.......G...",
+	"..........................BBB.................B.........BBB.....................",
+	"....................---..........----....--..................-----..............",
+	"................................................................................",
+	"..S............E...............E...............E............E.......E.......G...",
 	"####################...###########...#############...#########...###############",
 	"####################...###########...#############...#########...###############",
 ]
 
 ## Which `B` brick of each level releases which pickup, as {Vector2i: kind}.
-## Fixed data, so the same layout always offers the same three pickups. The
-## street bricks have an open underside and are head-bumped; the castle ones
-## stand on ground or on each other, so Neon bumps them from the side.
+## Fixed data, so the same layout always offers the same three pickups. In both
+## levels these bricks float with open air under them, so Neon head-bumps them.
 const NORMAL_PICKUPS := {
 	Vector2i(29, 12): "mushroom",
 	Vector2i(59, 10): "flower",
 	Vector2i(77, 12): "star",
 }
 const CASTLE_PICKUPS := {
-	Vector2i(28, 13): "mushroom",
-	Vector2i(44, 14): "flower",
-	Vector2i(57, 12): "star",
+	Vector2i(27, 11): "mushroom",
+	Vector2i(46, 11): "flower",
+	Vector2i(57, 11): "star",
 }
 
 var level_name := ""

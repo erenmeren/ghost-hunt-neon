@@ -11,10 +11,11 @@ extends "res://scripts/game/machine.gd"
 ## never reads it.
 ##
 ## The sounds are stage 8B's: one short cue per event of the run - jump,
-## stomp, hit and respawn, block bump and smash, pickup, fireball - all made
-## from numbers by procedural_audio.gd, like every other machine's audio. No
-## loops, nothing continuous; ending the machine or leaving the tree silences
-## everything.
+## stomp, fireball kill, hit and respawn, block bump and smash, pickup,
+## fireball, Pac-Man's flame whooshing out and sizzling on Neon - all made from numbers by procedural_audio.gd, like every other
+## machine's audio. Under them, quietly, one music loop per level theme
+## (street, castle) runs from the start to the end of the machine; ending the
+## machine or leaving the tree silences everything.
 ##
 ## Context (see machine.gd): with `demo` the levels clear themselves one
 ## after the other, like the placeholder machine wins by itself.
@@ -55,6 +56,10 @@ var pops: Array = []            ## [{tile, toward, kind, pos, t}] blocks that ju
 var boss_flash := 0.0           ## > 0: a fireball has just landed on the boss (for the eye)
 var shrink := {}                ## {pos, size, facing, t} the grown Neon an absorbed hit just shrank
 var fire_flashes: Array = []    ## [{pos, dir, t}] where a fireball just left Neon's hand
+var dust: Array = []            ## [{pos, t}] puffs at Neon's feet (pos: level px, feet centre)
+var bursts: Array = []          ## [{pos, kind, t}] walker kills: "stomp" or "fire" (pos: its centre)
+var throw_pose := 0.0           ## > 0: the street thrower has just let a flame go (mouth wide)
+var boss_breath := 0.0          ## > 0: the castle boss has just breathed a flame
 var _layout := {}
 var _layout_index := -1
 var preview := false            ## the power-up art preview is running (never in the game)
@@ -72,8 +77,16 @@ var cues_played := 0                ## every cue the run asked for (tests count 
 var cue_counts := {}                ## cue name -> times that cue sounded
 
 ## Every event cue, by name; "pickup" reuses power_up() from procedural_audio.
-const CUES := ["jump", "stomp", "hurt", "respawn", "bump", "brick", "pickup", "fireball"]
+const CUES := ["jump", "stomp", "zap", "hurt", "respawn", "bump", "brick", "pickup", "fireball",
+		"whoosh", "sizzle"]
 const CUE_GAP := 0.12               ## s of play between two rounds of one cue
+## The level music's volume: well under the cues (their players sit at 0 dB).
+const MUSIC_DB := -8.0
+
+var music_player: AudioStreamPlayer
+var music_theme := ""               ## the theme whose loop is on ("" = no music)
+## Each theme's loop, built once and kept for every later run (see music_stream).
+static var _music_cache := {}
 
 var _cue_clock := 0.0               ## seconds played, the clock the gaps use
 var _cue_at := {}                   ## cue name -> when that cue last sounded
@@ -113,12 +126,18 @@ func _on_start() -> void:
 	pops.clear()
 	shrink = {}
 	fire_flashes.clear()
+	dust.clear()
+	bursts.clear()
+	throw_pose = 0.0
+	boss_breath = 0.0
 	preview_frame = 0
 	block_preview_frame = 0
 	if block_preview:
 		_stage_block_preview()
 	if not preview and not block_preview:     # the previews are for looking only
 		_start_audio()
+		if not demo:                           # demo mode stays silent, as before
+			_play_music(Art.theme_of(run.level()))
 	queue_redraw()
 
 
@@ -154,7 +173,8 @@ func _process(delta: float) -> void:
 ## and a cue for each thing it did (see the sound section).
 func _play(dt: float, input: Dictionary) -> void:
 	var before := {"level": run.level_index, "pos": run.player["pos"],
-			"size": run.player["size"],
+			"size": run.player["size"], "on_ground": run.player["on_ground"],
+			"vel": run.player["vel"],
 			"alive": run.enemies.map(func(e: Dictionary) -> bool: return e["alive"]),
 			"pickups": run.pickups.duplicate(), "projectiles": run.projectiles.duplicate()}
 	_cue_clock += dt
@@ -164,6 +184,8 @@ func _play(dt: float, input: Dictionary) -> void:
 		for p in run.projectiles:                 # a fireball just left the hand
 			if not before["projectiles"].has(p):
 				_play_cue("fireball")
+		if music_theme != "" and run.level_index != before["level"]:
+			_play_music(Art.theme_of(run.level()))
 	_note_poses(events, input, before)
 
 
@@ -209,6 +231,10 @@ func _start_audio() -> void:
 			player.stream = cue_stream(cue)
 			add_child(player)
 			cue_players[cue] = player
+	if music_player == null:
+		music_player = AudioStreamPlayer.new()
+		music_player.volume_db = MUSIC_DB
+		add_child(music_player)
 	audio_on = true
 	cues_played = 0
 	cue_counts = {}
@@ -220,12 +246,15 @@ static func cue_stream(cue: String) -> AudioStreamWAV:
 	match cue:
 		"jump": return Sound.jump()
 		"stomp": return Sound.stomp()
+		"zap": return Sound.zap()
 		"hurt": return Sound.hurt()
 		"respawn": return Sound.respawn()
 		"bump": return Sound.bump()
 		"brick": return Sound.brick_break()
 		"pickup": return Sound.power_up()
 		"fireball": return Sound.fireball()
+		"whoosh": return Sound.flame_whoosh()
+		"sizzle": return Sound.sizzle()
 	return null
 
 
@@ -235,11 +264,14 @@ func _sound_events(events: Array) -> void:
 		match e:
 			"jumped": _play_cue("jump")
 			"stomped": _play_cue("stomp")
+			"zapped": _play_cue("zap")
 			"hit", "fell", "lost": _play_cue("hurt")
 			"respawn": _play_cue("respawn")
 			"bumped": _play_cue("bump")
 			"block_broken": _play_cue("brick")
 			"level_up": _play_cue("pickup")
+			"flame_thrown": _play_cue("whoosh")
+			"flame_hit": _play_cue("sizzle")
 
 
 ## One cue, at most once per CUE_GAP of play: even a frame that lands on two
@@ -258,13 +290,43 @@ func _play_cue(cue: String) -> void:
 		player.play()
 
 
+## The level music for `theme`: its loop starts from the top, replacing any
+## other; asking again for the one already on changes nothing. Outside the
+## tree (a test) the stream is set but nothing plays.
+func _play_music(theme: String) -> void:
+	if not audio_on or music_player == null or theme == music_theme:
+		return
+	music_theme = theme
+	music_player.stop()
+	music_player.stream = music_stream(theme)
+	if music_player.is_inside_tree():
+		music_player.play()
+
+
+## The loop of a level theme ("street" or "castle"), built on first use and
+## cached: a run, its restarts and every later machine start share it.
+static func music_stream(theme: String) -> AudioStreamWAV:
+	if not _music_cache.has(theme):
+		_music_cache[theme] = Sound.castle_music() if theme == "castle" else Sound.street_music()
+	return _music_cache[theme]
+
+
+## True while the level music is playing.
+func music_playing() -> bool:
+	return music_player != null and music_player.playing
+
+
 ## Every sound off: the machine is over, or leaves the tree with it. The
 ## voices just stopped are kept in `_fading` as weak holds only, so a closing
 ## run can tell when the audio server has let go of them (see machine_3.gd).
 func _stop_audio() -> void:
 	audio_on = false
+	music_theme = ""
 	_fading = []
-	for player in cue_players.values():
+	var players: Array = cue_players.values()
+	if music_player != null:
+		players.append(music_player)
+	for player in players:
 		if player.is_inside_tree():
 			if player.has_stream_playback():
 				_fading.append(weakref(player.get_stream_playback()))
@@ -312,6 +374,15 @@ const POP_TIME := 0.25          ## how long a block shows that it let its item g
 const BOSS_FLASH_TIME := 0.3    ## how long the boss flares after a fireball hit
 const SHRINK_TIME := 0.5        ## how long the grown after-image takes to shrink away
 const FIRE_FLASH_TIME := 0.15   ## how long a throw flares at Neon's hand
+const DUST_TIME := 0.3          ## how long a puff of dust lasts at Neon's feet
+const LAND_SPEED := 300.0       ## px/s: a fall at least this fast raises dust on landing
+const BURST_TIME := 0.5         ## how long a kill shows: burst, then its score floating away
+const BURST_RAYS := 0.3         ## of which the burst's rays take this long
+const THROWER_FPS := 5.0        ## the thrower's idle: chomp and cloud bob
+const THROW_POSE_TIME := 0.3    ## how long the thrower gapes after letting a flame go
+const BREATH_TIME := 0.35       ## how long the boss holds its fire-breath pose
+const FLAME_FPS := 12.0         ## how fast Pac-Man's flames flicker
+const SCORE_RISE := 28.0        ## px the score pop floats up over BURST_TIME
 ## While the grace after an absorbed hit lasts, Neon blinks between these.
 const GRACE_BLINK := [1.0, 0.35]
 ## The cue in four steps: how far the hatch stands off the block (art pixels),
@@ -367,11 +438,21 @@ func _age_poses(dt: float) -> void:
 	for f in fire_flashes:
 		f["t"] += dt
 	fire_flashes = fire_flashes.filter(func(f: Dictionary) -> bool: return f["t"] < FIRE_FLASH_TIME)
+	for d in dust:
+		d["t"] += dt
+	dust = dust.filter(func(d: Dictionary) -> bool: return d["t"] < DUST_TIME)
+	for b in bursts:
+		b["t"] += dt
+	bursts = bursts.filter(func(b: Dictionary) -> bool: return b["t"] < BURST_TIME)
+	throw_pose = maxf(throw_pose - dt, 0.0)
+	boss_breath = maxf(boss_breath - dt, 0.0)
 
 
 ## Reads what one step did, for the poses only: where Neon looks, which
 ## walker was just flattened, where Neon was struck, where a shield shrank
-## him, where a fireball left his hand, when a fireball landed on the boss.
+## him, where a fireball left his hand, when a fireball landed on the boss,
+## where his jump or a hard landing kicked up dust, where a walker died,
+## and when Pac-Man - on his cloud or in his keep - just let a flame go.
 func _note_poses(events: Array, input: Dictionary, before: Dictionary) -> void:
 	if input["left"] != input["right"]:
 		facing = -1 if input["left"] else 1
@@ -381,10 +462,19 @@ func _note_poses(events: Array, input: Dictionary, before: Dictionary) -> void:
 		pops.clear()
 		shrink = {}
 		fire_flashes.clear()
+		dust.clear()
+		bursts.clear()
 		boss_flash = 0.0
+		throw_pose = 0.0
+		boss_breath = 0.0
 		return
 	if events.has("boss_hit"):
 		boss_flash = BOSS_FLASH_TIME
+	if events.has("flame_thrown"):          # the street thrower, or else the boss
+		if run.thrower != null:
+			throw_pose = THROW_POSE_TIME
+		else:
+			boss_breath = BREATH_TIME
 	if events.has("absorbed"):
 		shrink = {"pos": before["pos"], "size": before.get("size", run.player["size"]),
 				"facing": facing, "t": 0.0}
@@ -395,6 +485,7 @@ func _note_poses(events: Array, input: Dictionary, before: Dictionary) -> void:
 			fire_flashes.append({"dir": dir, "t": 0.0,
 					"pos": Vector2(body.get_center().x + dir * body.size.x * 0.5, body.get_center().y)})
 	_note_releases(before.get("pickups", run.pickups))
+	_note_effects(events, before)
 	if events.has("hit") or events.has("fell"):
 		hurt = {"pos": before["pos"], "facing": facing, "t": 0.0}
 		squashed.clear()
@@ -402,6 +493,33 @@ func _note_poses(events: Array, input: Dictionary, before: Dictionary) -> void:
 		for i in run.enemies.size():
 			if before["alive"][i] and not run.enemies[i]["alive"]:
 				squashed.append({"pos": run.enemies[i]["pos"], "dir": run.enemies[i]["dir"], "t": 0.0})
+
+
+## Dust and kill bursts: a puff where Neon took off or came down hard (a
+## landing that is not a death or respawn), a burst on every walker this step
+## killed - "stomp" when Neon's own feet did it, "fire" when a fireball did.
+func _note_effects(events: Array, before: Dictionary) -> void:
+	if not before.has("on_ground"):
+		return
+	var died: bool = events.has("hit") or events.has("fell") or events.has("respawn")
+	if events.has("jumped"):
+		dust.append({"pos": _feet(before["pos"], before["size"]), "t": 0.0})
+	elif not died and run.player["on_ground"] and not before["on_ground"] \
+			and before["vel"].y >= LAND_SPEED:
+		dust.append({"pos": _feet(run.player["pos"], run.player["size"]), "t": 0.0})
+	if run.enemies.size() != before["alive"].size():
+		return
+	for i in run.enemies.size():
+		if before["alive"][i] and not run.enemies[i]["alive"]:
+			var body: Rect2 = run.enemy_rect(run.enemies[i])
+			var stomped: bool = events.has("stomped") and run.player_rect().intersects(body)
+			bursts.append({"pos": body.get_center(), "t": 0.0,
+					"kind": "fire" if events.has("zapped") and not stomped else "stomp"})
+
+
+## The middle of a body's bottom edge, in level pixels.
+static func _feet(pos: Vector2, size: Vector2) -> Vector2:
+	return Vector2(pos.x + size.x * 0.5, pos.y + size.y)
 
 
 ## A pickup the run did not have a step ago was just released: its block pops.
@@ -452,10 +570,14 @@ func _draw() -> void:
 		_draw_boss(cam)
 	_draw_sprites(powerup_sprites(cam))
 	_draw_walkers(cam)
+	_draw_sprites(thrower_sprites(cam))
+	_draw_sprites(flame_sprites(cam))
 	_draw_sprites(fire_glow_sprites(cam))
 	_draw_sprites(projectile_sprites(cam))
+	_draw_sprites(dust_sprites(cam))
 	_draw_neon(cam)
 	_draw_sprites(fire_flash_sprites(cam))
+	_draw_sprites(burst_sprites(cam))
 	_draw_pit_fronts(cam)
 	_draw_hud()
 
@@ -614,7 +736,8 @@ func _draw_goal(level, cam: float) -> void:
 
 ## The castle's boss as the run has it right now (stage 4c): the same stage
 ## 4b picture, standing where the fight stands it. It chomps its stalk, holds
-## its mouth wide through a charge, flashes when a fireball lands and goes
+## its mouth wide through a charge, gapes full of fire for a moment when it
+## breathes a flame, flashes when a fireball lands and goes
 ## dark and still once Pac-Man is caught. Reads the run, changes nothing;
 ## {} when this level has no boss (the block-feature stage's castle theme).
 func boss_sprite() -> Dictionary:
@@ -630,12 +753,14 @@ func boss_sprite() -> Dictionary:
 	elif boss_flash > 0.0:
 		frame = 2                           # mouth wide: it has been hit
 		tint = Color(1.6, 1.35, 0.9)        # a fireball's flare on the stone
+	elif boss_breath > 0.0:
+		frame = -1                          # mouth full of fire: it just breathed a flame
 	elif b["phase"] == "attack":
 		frame = [2, 2, 0][int(anim_t * 12.0) % 3]   # charging, jaws working
 	else:
 		frame = [0, 1, 2, 1][int(anim_t * 5.0) % 4]
 	var size: Vector2 = art.size_of("boss_0")
-	return {"key": "boss_%d" % frame, "tint": tint,
+	return {"key": "boss_breath" if frame < 0 else "boss_%d" % frame, "tint": tint,
 			"pos": Vector2(b["pos"].x + (b["size"].x - size.x) * 0.5,
 					b["pos"].y + b["size"].y - Art.BOSS_FLOOR * PX)}
 
@@ -676,6 +801,58 @@ func _draw_walkers(cam: float) -> void:
 			continue
 		var key := "plug_walk_%d_%s" % [int(anim_t * 6.0 + i) % 2, "r" if e["dir"] > 0 else "l"]
 		_blit(key, _stand(run.enemy_rect(e), key, PLUG_FOOT, cam))
+
+
+## The thrower's box on screen (screen pixels; empty in the castle, where it
+## is null). Reads the run, changes nothing.
+func thrower_sprite_rect(cam: float) -> Rect2:
+	if run.thrower == null:
+		return Rect2()
+	return Rect2(run.thrower["pos"] - Vector2(cam, 0.0), PlatformRun.THROWER_SIZE)
+
+
+## Each flame's box on screen, in flight order (screen pixels). Reads the run,
+## changes nothing.
+func flame_rects(cam: float) -> Array:
+	var out: Array = []
+	for f in run.flames:
+		out.append(Rect2(f["pos"] - Vector2(cam, 0.0), PlatformRun.FLAME_SIZE))
+	return out
+
+
+## The street thrower as it is drawn right now, as [{key, pos, tint}] (screen
+## pixels): Pac-Man on his storm cloud, his disc's centre on the centre of the
+## run's thrower box, facing the side Neon is on. Idle he chomps while the
+## cloud bobs; for THROW_POSE_TIME after a throw he gapes, fire in his mouth.
+## [] in the castle. Reads the run, changes nothing.
+func thrower_sprites(cam: float) -> Array:
+	if art == null:
+		art = Art.new()
+	if run.thrower == null:
+		return []
+	var box := thrower_sprite_rect(cam)
+	var side := "l" if run.player_rect().get_center().x < box.get_center().x + cam else "r"
+	var pose := "throw" if throw_pose > 0.0 else "idle_%d" % (int(anim_t * THROWER_FPS) % Art.THROWER_FRAMES)
+	return [{"key": "pac_thrower_%s_%s" % [pose, side], "tint": Color.WHITE,
+			"pos": (box.get_center() - Art.THROWER_PAC * PX).round()}]
+
+
+## Pac-Man's flames as they are drawn right now, in flight order, as
+## [{key, pos, tint}] (screen pixels): each painted flying the eighth of a
+## turn nearest its velocity, its head on the centre of the flame's box,
+## flickering through its frames (each flame a beat apart). Reads the run,
+## changes nothing.
+func flame_sprites(cam: float) -> Array:
+	if art == null:
+		art = Art.new()
+	var out: Array = []
+	var rects := flame_rects(cam)
+	for i in rects.size():
+		var dir: int = Art.flame_dir(run.flames[i]["vel"])
+		var frame := (int(anim_t * FLAME_FPS) + i) % Art.FLAME_FRAMES
+		out.append({"key": "pac_flame_%d_%d" % [frame, dir], "tint": Color.WHITE,
+				"pos": (rects[i].get_center() - Art.flame_head(dir) * PX).round()})
+	return out
 
 
 ## The power-ups as the run has them right now, in drawing order, as
@@ -771,6 +948,49 @@ func fire_flash_sprites(cam: float) -> Array:
 		var spark := "spark_%d" % (int(f["t"] * 40.0) % 2)
 		out.append({"key": spark, "pos": at - art.size_of(spark) * 0.5 + Vector2(f["dir"] * PX * 2.0, 0.0),
 				"tint": Color(Art.EMBER_HI, fade)})
+	return out
+
+
+## Neon's dust as it is right now, as [{key, pos, tint}] (screen pixels, on
+## the art's pixel grid): each puff sits on the feet line it was raised at,
+## spreads over three frames and fades through the last. Reads the cabinet's
+## own record (`dust`), changes nothing.
+func dust_sprites(cam: float) -> Array:
+	if art == null:
+		art = Art.new()
+	var out: Array = []
+	for d in dust:
+		var u: float = d["t"] / DUST_TIME
+		var frame := clampi(int(u * Art.EFFECT_FRAMES), 0, Art.EFFECT_FRAMES - 1)
+		var key := "dust_%d" % frame
+		var size: Vector2 = art.size_of(key)
+		var pos: Vector2 = d["pos"] - Vector2(size.x * 0.5 + cam, size.y - PX)
+		var fade: float = 1.0 if frame < Art.EFFECT_FRAMES - 1 else clampf((1.0 - u) * 3.0, 0.0, 1.0)
+		out.append({"key": key, "pos": pos.snappedf(PX), "tint": Color(1, 1, 1, fade)})
+	return out
+
+
+## The kills as they show right now, as [{key, pos, tint}] (screen pixels, on
+## the art's pixel grid): for BURST_RAYS a burst of rays flies out of where
+## the walker was (white and pink for a stomp, embers for a fireball), and its
+## "100" floats up from there for the whole BURST_TIME, fading at the end.
+## Reads the cabinet's own record (`bursts`), changes nothing.
+func burst_sprites(cam: float) -> Array:
+	if art == null:
+		art = Art.new()
+	var out: Array = []
+	for b in bursts:
+		var at: Vector2 = b["pos"] - Vector2(cam, 0.0)
+		if b["t"] < BURST_RAYS:
+			var frame := clampi(int(b["t"] / BURST_RAYS * Art.EFFECT_FRAMES), 0, Art.EFFECT_FRAMES - 1)
+			var key := "burst_%s_%d" % [b["kind"], frame]
+			out.append({"key": key, "pos": (at - art.size_of(key) * 0.5).snappedf(PX),
+					"tint": Color.WHITE})
+		var u: float = b["t"] / BURST_TIME
+		var score_size: Vector2 = art.size_of("score_100")
+		var lift := Vector2(score_size.x * 0.5, score_size.y + 12.0 + SCORE_RISE * u)
+		out.append({"key": "score_100", "pos": (at - lift).snappedf(PX),
+				"tint": Color(1, 1, 1, clampf((1.0 - u) / 0.4, 0.0, 1.0))})
 	return out
 
 

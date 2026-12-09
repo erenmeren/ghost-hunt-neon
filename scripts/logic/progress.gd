@@ -16,7 +16,7 @@ var pieces := 0
 
 
 func total() -> int:
-	return Registry.count()
+	return Registry.STORY_COUNT
 
 
 ## Index of the machine to beat next, or -1 when the game is finished.

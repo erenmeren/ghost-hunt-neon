@@ -4,9 +4,12 @@ extends "res://scripts/game/machine.gd"
 ## interface signals. Everything playable lives in scripts/logic; this node
 ## only draws and listens.
 ##
-## The race starts the moment the machine does - no menu, no countdown: Neon
-## in the cyan car against seven AI cars - Pac-Man and six plug cars, their
-## ranks dealt afresh for every race - three laps of the town circuit. The
+## The race starts the moment the machine does - no menu: Neon in the cyan
+## car against seven AI cars - Pac-Man and six plug cars, their ranks dealt
+## afresh for every race - three laps of the town circuit. Pac-Man jumps the
+## start: he drives off at once while the rest of the field waits out a
+## countdown of 3, 2, 1 in big print (racing_race.gd, START_DELAY), then GO!,
+## with "PAC-MAN JUMPED THE START!" under it until shortly after. The
 ## first car of the eight over the line ends it: Neon's means `won`, any other
 ## `lost`. Escape leaves at once (`quit_to_arcade`). Exactly one of the three
 ## ever goes out.
@@ -352,7 +355,7 @@ func _tell() -> void:
 ## The town from just ahead of Neon's car: ground and props, the hazards on
 ## the road, the fading tire marks of his last slide, the AI field and then
 ## Neon's car on top of it all, then the strip with the track map and the
-## standings board.
+## standings board, and over everything the countdown at the start.
 func _draw() -> void:
 	if race == null or art == null:
 		return
@@ -362,6 +365,7 @@ func _draw() -> void:
 	for car in drawn_cars():
 		art.draw_car(self, camera(), car["pos"], car["heading"], car["variant"], anim_t)
 	art.draw_hud(self, race.hud_info(), race.art_cars(), race.board())
+	art.draw_start(self, race.start_phase())
 
 
 ## The cars in the order they are painted: the seven AI cars in car order,

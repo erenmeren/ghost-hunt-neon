@@ -193,13 +193,16 @@ static func _thump(t: float, at: float, gain: float) -> float:
 # ----------------------------------------------------------- Machine 2's cues
 #
 # One short one-shot per event of Neon's run - jump, stomp, hit, respawn,
-# block bump and smash, fireball (the pickup plays power_up() above). All are
+# block bump and smash, fireball, Pac-Man's flame thrown and landing (the
+# pickup plays power_up() above). All are
 # brief, all silent at both ends, all well inside the ceiling: machine_2.gd
 # arms them through players and spaces repeats, so they can never pile up.
 
-## Neon leaving the ground: one short rising chirp, over before he lands.
+## Neon leaving the ground: a springy "boing" - a square voice leaping up two
+## octaves in a blink, then wobbling on the top like a spring let go. Loud
+## and mid-range on purpose, so even small speakers carry it over the music.
 static func jump() -> AudioStreamWAV:
-	var length := 0.14
+	var length := 0.22
 	var n := int(RATE * length)
 	var data := PackedByteArray()
 	data.resize(n * 2)
@@ -207,30 +210,61 @@ static func jump() -> AudioStreamWAV:
 	for i in n:
 		var t := float(i) / RATE
 		var u := t / length
-		phase += TAU * lerpf(340.0, 880.0, u) / RATE
-		var s := signf(sin(phase)) * 0.55 + sin(phase) * 0.45   ## a hard-edged chirp
-		var env := minf(1.0, minf(t / 0.004, (length - t) / 0.03))
-		data.encode_s16(i * 2, int(clampf(s * env * 0.42, -1.0, 1.0) * 30000.0))
+		var freq := 250.0 * pow(4.0, minf(u / 0.45, 1.0))       ## 250 Hz up to 1000 Hz
+		freq *= 1.0 + 0.06 * sin(TAU * 26.0 * t) * _ramp(u, 0.2, 0.5)   ## the spring's wobble
+		phase = fmod(phase + freq / RATE, 1.0)
+		var s := (1.0 if phase < 0.5 else -1.0) * 0.55 + sin(TAU * phase) * 0.45
+		var env := minf(1.0, t / 0.003) * minf(1.0, (length - t) / 0.06) * (1.0 - 0.35 * u)
+		data.encode_s16(i * 2, int(clampf(s * env * 0.8, -1.0, 1.0) * 30000.0))
 	return _pcm(data)
 
 
-## A walker flattened: a low thud with a tick of grit on top.
+## A walker flattened: a crunch of grit, then a square "bwop" that drops an
+## octave - a squash you hear on any speaker, nothing hiding in the bass.
 static func stomp() -> AudioStreamWAV:
-	var length := 0.16
+	var length := 0.2
 	var n := int(RATE * length)
 	var data := PackedByteArray()
 	data.resize(n * 2)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 31
 	var phase := 0.0
+	var hold := 0.0
 	for i in n:
 		var t := float(i) / RATE
 		var u := t / length
-		phase += TAU * lerpf(190.0, 55.0, u) / RATE
-		var grit := rng.randf_range(-1.0, 1.0) * clampf(1.0 - t / 0.03, 0.0, 1.0)
-		var s := sin(phase) * 0.8 + grit * 0.35
-		var env := minf(1.0, t / 0.003) * pow(1.0 - u, 2.0)
-		data.encode_s16(i * 2, int(clampf(s * env * 0.45, -1.0, 1.0) * 30000.0))
+		var freq := 560.0 if t < 0.05 else lerpf(300.0, 200.0, (t - 0.05) / (length - 0.05))
+		phase = fmod(phase + freq / RATE, 1.0)
+		if i % 2 == 0:
+			hold = rng.randf_range(-1.0, 1.0)
+		var grit := hold * clampf(1.0 - t / 0.04, 0.0, 1.0)     ## the crunch, first 40 ms
+		var tone := (1.0 if phase < 0.5 else -1.0) * 0.6 + sin(TAU * phase) * 0.4
+		var s := tone * 0.75 + grit * 0.5
+		var env := minf(1.0, t / 0.002) * pow(1.0 - u, 1.2)
+		data.encode_s16(i * 2, int(clampf(s * env * 0.85, -1.0, 1.0) * 30000.0))
+	return _pcm(data)
+
+
+## A walker burnt by a fireball: a bright pop - a crack of noise and a thin
+## square that flicks up and falls away. Higher and shorter than the stomp,
+## so the two kills never sound alike.
+static func zap() -> AudioStreamWAV:
+	var length := 0.16
+	var n := int(RATE * length)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 53
+	var phase := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var freq := lerpf(900.0, 1800.0, t / 0.04) if t < 0.04 \
+				else lerpf(1800.0, 600.0, (t - 0.04) / (length - 0.04))
+		phase = fmod(phase + freq / RATE, 1.0)
+		var crack := rng.randf_range(-1.0, 1.0) * clampf(1.0 - t / 0.025, 0.0, 1.0)
+		var s := ((1.0 if phase < 0.25 else 0.0) - 0.25) * 1.6 + crack * 0.6
+		var env := minf(1.0, t / 0.002) * pow(1.0 - t / length, 1.3)
+		data.encode_s16(i * 2, int(clampf(s * env * 0.85, -1.0, 1.0) * 30000.0))
 	return _pcm(data)
 
 
@@ -319,6 +353,295 @@ static func fireball() -> AudioStreamWAV:
 		var env := minf(1.0, t / 0.003) * pow(1.0 - u, 1.5)
 		data.encode_s16(i * 2, int(clampf(s * env * 0.4, -1.0, 1.0) * 30000.0))
 	return _pcm(data)
+
+
+## Pac-Man throws a flame: a breathy whoosh - noise through a two-pole filter
+## that opens and closes again as the swell passes, over a soft falling
+## "fwoom". Wider and airier than Neon's own square-voiced fireball.
+static func flame_whoosh() -> AudioStreamWAV:
+	var length := 0.3
+	var n := int(RATE * length)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 71
+	var mix := PackedFloat32Array()
+	mix.resize(n)
+	var lo := 0.0
+	var lo2 := 0.0
+	var phase := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var u := t / length
+		var k := 1.0 - exp(-TAU * lerpf(500.0, 3200.0, sin(PI * minf(u * 1.3, 1.0))) / RATE)
+		lo += (rng.randf_range(-1.0, 1.0) - lo) * k
+		lo2 += (lo - lo2) * k
+		phase += TAU * lerpf(520.0, 260.0, u) / RATE
+		var env := minf(1.0, t / 0.01) * pow(sin(PI * u), 1.4)
+		mix[i] = (lo2 * 2.4 + sin(phase) * 0.18) * env
+	return _one_shot(mix, 0.6)
+
+
+## A flame lands on Neon: a hot sizzle - bright hissing noise, crackling with
+## random pops, dying away in a third of a second. Plays alongside the hit
+## (or shield) cue, high up where the hurt buzz is not.
+static func sizzle() -> AudioStreamWAV:
+	var length := 0.34
+	var n := int(RATE * length)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 89
+	var mix := PackedFloat32Array()
+	mix.resize(n)
+	var lo := 0.0
+	var pop := 0.0
+	var k := 1.0 - exp(-TAU * 2500.0 / RATE)
+	for i in n:
+		var t := float(i) / RATE
+		var u := t / length
+		var noise := rng.randf_range(-1.0, 1.0)
+		lo += (noise - lo) * k
+		var hiss := (noise - lo) * (0.7 + 0.3 * sin(TAU * 31.0 * t))     ## high-passed, flickering
+		if rng.randf() < 0.004:
+			pop = rng.randf_range(0.6, 1.0) * (1.0 if rng.randf() < 0.5 else -1.0)
+		pop *= 0.94
+		var env := minf(1.0, t / 0.003) * pow(1.0 - u, 1.6)
+		mix[i] = (hiss * 0.7 + pop) * env
+	return _one_shot(mix, 0.6)
+
+
+## Finished cue samples, normalised to `peak` of full scale, as a one-shot.
+static func _one_shot(mix: PackedFloat32Array, peak: float) -> AudioStreamWAV:
+	var top := 0.0
+	for v in mix:
+		top = maxf(top, absf(v))
+	var scale := peak / maxf(top, 0.0001) * 30000.0
+	var data := PackedByteArray()
+	data.resize(mix.size() * 2)
+	for i in mix.size():
+		data.encode_s16(i * 2, int(mix[i] * scale))
+	return _pcm(data)
+
+
+# ---------------------------------------------------------- Machine 2's music
+#
+# Two original chiptune loops, written for this game: a bright, bouncy one for
+# the street and a dark, driving one for the castle. Each is eight bars of
+# sixteenth-note steps: a pulse lead, a pulse accompaniment, a triangle bass
+# and noise drums, mixed down to one 16-bit stream that loops seamlessly -
+# its length is a whole number of steps and every note and drum hit fades to
+# silence inside its own span, so the seam is just another note boundary.
+# Building one takes a moment of GDScript, so machine_2.gd builds each once
+# and keeps it.
+
+const MUSIC_PEAK := 0.6             ## each loop is normalised to this peak
+
+## The street: 150 beats a minute, C major, I - vi - IV - V twice over.
+const STREET_STEP := 2205           ## samples a sixteenth (exactly 0.1 s)
+const STREET_ROOTS := [48, 45, 41, 43, 48, 45, 50, 43]           ## C Am F G C Am Dm G
+const STREET_CHORDS := [[4, 7], [3, 7], [4, 7], [4, 7], [4, 7], [3, 7], [3, 7], [4, 7]]
+const STREET_LEAD := [
+	"E5 - G5 - C6 - - - G5 - E5 - G5 - A5 -",
+	"C6 - - - A5 - E5 - . . A5 - B5 - C6 -",
+	"A5 - - - F5 - A5 - C6 - A5 - F5 - G5 -",
+	"B5 - - - G5 - D5 - . . G5 - A5 - B5 -",
+	"C6 - E6 - D6 - C6 - G5 - - - E5 - G5 -",
+	"A5 - C6 - B5 - A5 - E5 - - - . . E5 -",
+	"F5 - A5 - D6 - C6 - A5 - F5 - A5 - C6 -",
+	"B5 - - - D6 - - - G5 - - - . . . .",
+]
+const STREET_BASS := [0, 12, 7, 12, 0, 12, 7, 12]               ## a hopping eighth line
+
+## The castle: 125 beats a minute, A minor with its raised seventh, the bass
+## creeping up a half step at the end of every bar.
+const CASTLE_STEP := 2646           ## samples a sixteenth (0.12 s)
+const CASTLE_ROOTS := [45, 45, 41, 40, 45, 38, 46, 40]           ## Am Am F E Am Dm Bb E
+const CASTLE_CHORDS := [[3, 7], [3, 7], [4, 7], [4, 7], [3, 7], [3, 7], [4, 7], [4, 7]]
+const CASTLE_LEAD := [
+	"A4 - - - - - C5 - B4 - - - A4 - - -",
+	"E5 - - - - - D5 - C5 - - - B4 - - -",
+	"C5 - - - A4 - - - F5 - - - E5 - - -",
+	"G#4 - - - - - - - B4 - - - D5 - - -",
+	"A5 - - - G5 - - - F5 - - - E5 - - -",
+	"D5 - - - F5 - - - A5 - - - G5 - F5 -",
+	"F5 - - - D5 - - - Bb4 - - - D5 - F5 -",
+	"E5 - - - - - - - G#4 - - - B4 - - -",
+]
+const CASTLE_BASS := [0, 0, 12, 0, 0, 12, 0, 1]                ## a driving, creeping eighth line
+const CASTLE_ARP := [0, 1, 2, 3, 2, 1, 0, 1, 0, 1, 2, 3, 2, 1, 0, 1]   ## chord tones, 3 = octave
+
+
+## The street's loop: bright 25 % pulse lead, off-beat chord stabs, a bass
+## hopping octaves and fifths, kick-snare-hat underneath.
+static func street_music() -> AudioStreamWAV:
+	var step := STREET_STEP
+	var total := step * 16 * STREET_LEAD.size()
+	var mix := PackedFloat32Array()
+	mix.resize(total)
+	_voice(mix, step, _line(STREET_LEAD), 0.25, 0.34, 0.65)
+	var stab_a: Array = []
+	var stab_b: Array = []
+	var bass: Array = []
+	var drums: Array = []
+	for bar in STREET_ROOTS.size():
+		var root: int = STREET_ROOTS[bar]
+		for beat in 4:                                  ## stabs on every off-beat
+			stab_a.append([bar * 16 + beat * 4 + 2, 1, root + 12 + STREET_CHORDS[bar][0]])
+			stab_b.append([bar * 16 + beat * 4 + 2, 1, root + 12 + STREET_CHORDS[bar][1]])
+		for k in 8:
+			bass.append([bar * 16 + k * 2, 2, root + STREET_BASS[k]])
+		for s in 16:
+			if s == 0 or s == 8 or (s == 10 and bar % 2 == 1):
+				drums.append([bar * 16 + s, "kick"])
+			elif s == 4 or s == 12:
+				drums.append([bar * 16 + s, "snare"])
+			elif s % 2 == 0:
+				drums.append([bar * 16 + s, "hat"])
+	_voice(mix, step, stab_a, 0.125, 0.16, 0.0)
+	_voice(mix, step, stab_b, 0.125, 0.13, 0.0)
+	_voice(mix, step, bass, -1.0, 0.42, 0.5)
+	_drums(mix, step, drums, 1.0)
+	return _music_wav(mix)
+
+
+## The castle's loop: a slow 50 % pulse lead in minor, a thin arpeggio
+## ticking through each chord, a bass pounding eighths and a sparse, heavy
+## beat - tense, never busy.
+static func castle_music() -> AudioStreamWAV:
+	var step := CASTLE_STEP
+	var total := step * 16 * CASTLE_LEAD.size()
+	var mix := PackedFloat32Array()
+	mix.resize(total)
+	_voice(mix, step, _line(CASTLE_LEAD), 0.5, 0.3, 0.55)
+	var arp: Array = []
+	var bass: Array = []
+	var drums: Array = []
+	for bar in CASTLE_ROOTS.size():
+		var root: int = CASTLE_ROOTS[bar]
+		var tones := [0, CASTLE_CHORDS[bar][0], CASTLE_CHORDS[bar][1], 12]
+		for s in 16:
+			arp.append([bar * 16 + s, 1, root + 12 + tones[CASTLE_ARP[s]]])
+		for k in 8:
+			bass.append([bar * 16 + k * 2, 2, root + CASTLE_BASS[k]])
+		drums.append([bar * 16, "kick"])
+		drums.append([bar * 16 + 3, "kick"])
+		drums.append([bar * 16 + 8, "kick"])
+		drums.append([bar * 16 + 12, "snare"])
+		for s in [2, 6, 10, 14]:
+			drums.append([bar * 16 + s, "hat"])
+	_voice(mix, step, arp, 0.125, 0.1, 0.0)
+	_voice(mix, step, bass, -1.0, 0.5, 0.6)
+	_drums(mix, step, drums, 0.8)
+	return _music_wav(mix)
+
+
+## A lead line from its bar strings: a note name starts a note, "-" holds the
+## one before, "." is a rest. Returns [[start step, length in steps, midi]].
+static func _line(bars: Array) -> Array:
+	var out: Array = []
+	var at := 0
+	for bar in bars:
+		for token in String(bar).split(" ", false):
+			if token == "-":
+				if not out.is_empty() and out[-1][0] + out[-1][1] == at:
+					out[-1][1] += 1
+			elif token != ".":
+				out.append([at, 1, midi(token)])
+			at += 1
+	return out
+
+
+## A note name ("C5", "G#4", "Bb4") as a MIDI number; C5 = 72, A4 = 69.
+static func midi(name: String) -> int:
+	var semis := {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+	var n: int = semis[name[0]]
+	var rest := name.substr(1)
+	if rest.begins_with("#"):
+		n += 1
+		rest = rest.substr(1)
+	elif rest.begins_with("b"):
+		n -= 1
+		rest = rest.substr(1)
+	return 12 * (int(rest) + 1) + n
+
+
+## Adds one voice's notes ([start step, steps, midi]) into `mix`: a pulse of
+## the given duty (or a triangle with duty < 0), a 3 ms attack, a fall from
+## full to `sustain` over the first 0.1 s (0 = a plucked note that dies away)
+## and a release that reaches silence exactly at the note's end.
+static func _voice(mix: PackedFloat32Array, step: int, notes: Array, duty: float,
+		gain: float, sustain: float) -> void:
+	var attack := int(RATE * 0.003)
+	var fall := RATE * 0.1
+	var release := int(RATE * 0.025)
+	for note in notes:
+		var start: int = note[0] * step
+		var end := mini(start + int(note[1]) * step, mix.size())
+		var len := end - start
+		var inc := 440.0 * pow(2.0, (float(note[2]) - 69.0) / 12.0) / RATE
+		var phase := 0.0
+		for i in len:
+			phase += inc
+			if phase >= 1.0:
+				phase -= 1.0
+			var w: float
+			if duty < 0.0:
+				w = 4.0 * absf(phase - 0.5) - 1.0
+			else:
+				w = ((1.0 if phase < duty else 0.0) - duty) * 2.0
+			var env := lerpf(1.0, sustain, minf(i / fall, 1.0))
+			if i < attack:
+				env *= float(i) / attack
+			if len - i < release:
+				env *= float(len - i) / release
+			mix[start + i] += w * env * gain
+	return
+
+
+## Adds the drum hits ([step, "kick" | "snare" | "hat"]) into `mix`, each one
+## decaying to silence inside its own short span.
+static func _drums(mix: PackedFloat32Array, step: int, hits: Array, gain: float) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 61
+	for hit in hits:
+		var start: int = hit[0] * step
+		var kind: String = hit[1]
+		var length: float = {"kick": 0.11, "snare": 0.12, "hat": 0.035}[kind]
+		var len := mini(int(RATE * length), mix.size() - start)
+		var phase := 0.25                               ## a triangle starts at its zero
+		var hold := 0.0
+		for i in len:
+			var u := float(i) / len
+			var env := (1.0 - u) * (1.0 - u) * minf(1.0, i / (RATE * 0.001))
+			var s := 0.0
+			match kind:
+				"kick":                                 ## a triangle thump falling in pitch
+					phase = fmod(phase + lerpf(160.0, 50.0, u) / RATE, 1.0)
+					s = (4.0 * absf(phase - 0.5) - 1.0) * 0.9
+				"snare":                                ## coarse noise over a short tone
+					if i % 3 == 0:
+						hold = rng.randf_range(-1.0, 1.0)
+					phase = fmod(phase + 190.0 / RATE, 1.0)
+					s = hold * 0.45 + (4.0 * absf(phase - 0.5) - 1.0) * 0.2 * (1.0 - u)
+				"hat":                                  ## a tick of fine noise
+					s = rng.randf_range(-1.0, 1.0) * 0.22
+			mix[start + i] += s * env * gain
+	return
+
+
+## The finished mix, normalised to MUSIC_PEAK and wrapped as a forward loop
+## over the whole buffer.
+static func _music_wav(mix: PackedFloat32Array) -> AudioStreamWAV:
+	var peak := 0.0
+	for v in mix:
+		peak = maxf(peak, absf(v))
+	var scale := MUSIC_PEAK / maxf(peak, 0.0001) * 30000.0
+	var data := PackedByteArray()
+	data.resize(mix.size() * 2)
+	for i in mix.size():
+		data.encode_s16(i * 2, int(mix[i] * scale))
+	var wav := _pcm(data)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = mix.size()
+	return wav
 
 
 ## 0 before `from`, 1 after `to`, straight in between (as in cine_timing.gd).

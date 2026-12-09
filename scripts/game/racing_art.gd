@@ -296,6 +296,28 @@ func draw_hud(ci: CanvasItem, info: Dictionary, cars: Array, board: Array = []) 
 		draw_board(ci, board)
 
 
+## The start, over the middle of the screen (racing_race.gd, start_phase()):
+## the countdown 3, 2, 1 in big print, then GO! for a second, and under it the
+## line calling out Pac-Man's early start while `cheat` holds.
+func draw_start(ci: CanvasItem, phase: Dictionary) -> void:
+	var big := ""
+	if phase.get("countdown", 0) > 0:
+		big = str(phase["countdown"])
+	elif phase.get("go", false):
+		big = "GO!"
+	var base := SCREEN.y * 0.5 + 36.0
+	if big != "":
+		ci.draw_string_outline(font, Vector2(0, base), big, HORIZONTAL_ALIGNMENT_CENTER, SCREEN.x, 72,
+				12, OUT)
+		ci.draw_string(font, Vector2(0, base), big, HORIZONTAL_ALIGNMENT_CENTER, SCREEN.x, 72,
+				NEON_SOLID if big == "GO!" else HUD_COLOR)
+	if phase.get("cheat", false):
+		ci.draw_string_outline(font, Vector2(0, base + 56.0), "PAC-MAN JUMPED THE START!",
+				HORIZONTAL_ALIGNMENT_CENTER, SCREEN.x, 16, 6, OUT)
+		ci.draw_string(font, Vector2(0, base + 56.0), "PAC-MAN JUMPED THE START!",
+				HORIZONTAL_ALIGNMENT_CENTER, SCREEN.x, 16, HUD_COLOR)
+
+
 static func hud_title(info: Dictionary) -> String:
 	return "%s - LAP %d/%d" % [info.get("title", "TOWN CIRCUIT"), info.get("lap", 1), info.get("laps", 3)]
 

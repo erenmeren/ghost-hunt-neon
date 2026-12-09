@@ -264,7 +264,7 @@ func _draw() -> void:
 			if caption:
 				Art.caption(self, font, CAPTION)
 	if seq.current() != "":
-		Art.body_meter(self, font, filled, Registry.count(), flash)
+		Art.body_meter(self, font, filled, Registry.STORY_COUNT, flash)
 	var left: float = seq.total() - seq.time
 	if left < FADE_OUT:
 		draw_rect(Rect2(Vector2.ZERO, SCREEN), Color(0, 0, 0, 1.0 - left / FADE_OUT))

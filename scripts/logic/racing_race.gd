@@ -48,6 +48,11 @@ const PLAYER := 0                   ## car index: Neon, the player
 const PACMAN := 1                   ## car index: Pac-Man, always the HARD rank
 const RIVAL := PACMAN               ## the rival: Neon's arch-rival, Pac-Man
 
+## The start cheat: while the race clock is under this only Pac-Man drives;
+## every other car - Neon's included, human or demo AI - gets no input at all
+## and waits on its grid slot. Judged with the time at the start of each step.
+const START_DELAY := 3.0            ## seconds of Pac-Man's early start
+
 ## Who races, car by car in grid order: `id`, the `name` the logs and the
 ## standings board print and the `variant` racing_art.gd paints the car as.
 ## Every car has a look of its own: Neon's white car with his cyan, Pac-Man's
@@ -91,30 +96,29 @@ const HAZARD_SLOW_CAP := 0.42       ## speed cap while slowed (share of normal)
 const HAZARD_HIT_SCALE := 0.4       ## the jolt: share of speed kept on contact
 
 ## The AI's difficulty ranks, MEDIUM (RANK_MEDIUM) up to HARD (RANK_HARD).
-## `cap` is a rank's top speed as a share of MAX_SPEED: three hundredths a
-## rank. By the time HARD has driven three laps that has opened gaps of some
-## 800 to 1400 pixels of road (a few seconds) between two neighbouring ranks,
-## and about two thirds of a lap between MEDIUM and HARD, wherever on the grid
-## each car started. HARD is Stage 5a's rival pace: tuned so a good human
-## beats it, yet no walkover.
+## `cap` is a rank's top speed as a share of MAX_SPEED: two hundredths a
+## rank, so a higher rank pulls away from a lower one lap by lap. Measured
+## over three laps (AI driver, no start wait): HARD about 79 s, MEDIUM about
+## 90 s, the AI at full pace about 73 s. Pac-Man is always HARD; with his
+## START_DELAY head start only a fast, clean drive beats him.
 const RANK_MEDIUM := 0
 const RANK_HARD := 6
 const RANKS := [
-	{"name": "MEDIUM", "cap": 0.62},
-	{"name": "MEDIUM+", "cap": 0.65},
-	{"name": "FIRM", "cap": 0.68},
-	{"name": "FIRM+", "cap": 0.71},
-	{"name": "TOUGH", "cap": 0.74},
-	{"name": "TOUGH+", "cap": 0.77},
-	{"name": "HARD", "cap": 0.80},
+	{"name": "MEDIUM", "cap": 0.80},
+	{"name": "MEDIUM+", "cap": 0.82},
+	{"name": "FIRM", "cap": 0.84},
+	{"name": "FIRM+", "cap": 0.86},
+	{"name": "TOUGH", "cap": 0.88},
+	{"name": "TOUGH+", "cap": 0.90},
+	{"name": "HARD", "cap": 0.92},
 ]
 const AI_LOOK := 150.0              ## how far down the road every AI driver aims
 ## Below this speed the AI keeps its foot down even when its aim is off: a car
 ## that is not moving cannot steer (a grid slot in the bend starts so).
 const AI_CRAWL := 40.0
-## Neon driving himself in the demo: a touch quicker than HARD, so the demo
-## shows him winning.
-const DEMO_PLAYER_AI := {"cap": 0.84, "look": AI_LOOK}
+## Neon driving himself in the demo: full pace, well clear of HARD, so he wins
+## the demo even waiting the START_DELAY seconds at the start like the field.
+const DEMO_PLAYER_AI := {"cap": 1.0, "look": AI_LOOK}
 
 ## The AI and the hazard props: it moves over when one is this close ahead,
 ## stays over until it is this far behind, and leaves this much air beside it.
@@ -266,22 +270,39 @@ func set_player_input(input: Dictionary) -> void:
 	_player_input = input
 
 
-## Move the race on by `dt` seconds. The first car to complete its third lap
-## ends the race - if more than one does in the same tick, Neon's car comes
-## first, then the others in car order. Once it is over nothing moves.
+## Move the race on by `dt` seconds. Until START_DELAY only Pac-Man drives;
+## the rest of the field waits on its grid slot (see start_phase()). The first
+## car to complete its third lap ends the race - if more than one does in the
+## same tick, Neon's car comes first, then the others in car order. Once it is
+## over nothing moves.
 func step(dt: float) -> void:
 	if outcome != OUTCOME_PLAYING:
 		return
+	var started := time >= START_DELAY      ## judged with the time at this step's start
 	time += dt
 	for i in cars.size():
 		var car: Dictionary = cars[i]
-		var input := _player_input if i == PLAYER and not demo else ai_input(car, car["ai"])
+		var input := {}                     ## waiting: no throttle, brake or steering
+		if started or i == PACMAN:
+			input = _player_input if i == PLAYER and not demo else ai_input(car, car["ai"])
 		_step_car(car, dt, input)
 	for i in cars.size():
 		if cars[i]["lap"] >= LAPS:
 			winner = i
 			outcome = OUTCOME_PLAYER_WON if i == PLAYER else OUTCOME_RIVAL_WON
 			return
+
+
+## What the screen shows at the start (see machine_3.gd): `countdown` is the
+## whole seconds left until the field may go (3, 2, 1; 0 once away), `go` is
+## true for the first second of the race, and `cheat` while Pac-Man's early
+## start is still worth pointing out.
+func start_phase() -> Dictionary:
+	return {
+		"countdown": ceili(START_DELAY - time) if time < START_DELAY else 0,
+		"go": time >= START_DELAY and time < START_DELAY + 1.0,
+		"cheat": time < START_DELAY + 2.0,
+	}
 
 
 # ------------------------------------------------------------------ physics

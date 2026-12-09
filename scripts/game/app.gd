@@ -100,7 +100,7 @@ static func transition_arg(args: PackedStringArray) -> int:
 		if a == "--transition-demo":
 			return 0
 		if a.begins_with("--transition-demo="):
-			return clampi(int(a.trim_prefix("--transition-demo=")) - 1, 0, Registry.count() - 1)
+			return clampi(int(a.trim_prefix("--transition-demo=")) - 1, 0, Registry.STORY_COUNT - 1)
 	return -1
 
 

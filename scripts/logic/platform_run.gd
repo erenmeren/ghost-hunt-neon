@@ -7,9 +7,10 @@ extends RefCounted
 ## "stomped", "zapped", "hit", "absorbed" (a mushroom shield took the hit:
 ## Neon shrinks where he stands and plays on - no respawn, no life lost),
 ## "fell", "respawn", "lost", "level_up", "won", the pickup names
-## "mushroom"/"flower"/"star" when one is collected, and from the castle's
-## boss: "boss_fight", "boss_attack", "boss_vulnerable", "boss_hit",
-## "boss_down"). Same inputs, same steps, always.
+## "mushroom"/"flower"/"star" when one is collected, Pac-Man's flames:
+## "flame_thrown" and "flame_hit", and from the castle's boss: "boss_fight",
+## "boss_attack", "boss_vulnerable", "boss_hit", "boss_down"). Same inputs,
+## same steps, always.
 ##
 ## The player is Neon; Pac-Man hides in Bowser's body at the end of the
 ## castle (stage 4c). The boss patrols the goal end of the castle: fireballs
@@ -60,6 +61,28 @@ const BOSS_CHARGE_SPEED := 210.0      ## px/s during an attack
 const VULNERABLE_TIME := 2.5          ## seconds of stalk before a charge
 const ATTACK_TIME := 1.4              ## seconds of charge before it rests
 
+## Pac-Man throws flames at Neon from the very start of the machine: in the
+## street he hovers high up ahead of Neon (like Lakitu on his cloud) and
+## lobs aimed flames down; in the castle the Bowser-Pac-Man breathes them in
+## flying level from the right. Fixed clocks, fixed speeds - no dice here
+## either. The thrower itself is scenery: drawn only, never touched.
+const FLAME_SIZE := Vector2(14, 14)     ## a flame's hitbox
+const FLAME_FIRST := 1.5                ## s after a level start or respawn before the first flame
+const FLAME_INTERVAL_STREET := 2.8      ## s between two thrown flames in the street
+const FLAME_INTERVAL_CASTLE := 3.2      ## s between two flames in the castle
+const FLAME_AIMED_SPEED := 200.0        ## px/s, street flames
+const FLAME_LEVEL_SPEED := 210.0        ## px/s, castle flames, flying left
+const FLAME_LIFE := 6.0                 ## s before a flame burns out by itself
+const MAX_FLAMES := 3
+const THROWER_SIZE := Vector2(32, 32)
+const THROWER_Y := 72.0                 ## the thrower's top edge, px from the top of the level
+const THROWER_LEAD := 360.0             ## how far ahead of Neon (px) it wants to hover
+const THROWER_SPEED := 320.0            ## px/s, how fast it drifts to that spot
+const CASTLE_FLAME_LOW := 20.0          ## castle flame centre, px above the castle floor line
+const CASTLE_FLAME_HIGH := 76.0
+const CASTLE_FLAME_PATTERN := ["low", "low", "high"]
+const CASTLE_FLAME_AHEAD := 680.0       ## castle flames appear this far right of Neon (off screen)
+
 var levels: Array = []            ## [PlatformLevel], in play order
 var level_index := 0
 var outcome := Outcome.PLAYING
@@ -75,6 +98,11 @@ var projectiles: Array = []       ## [{pos, vel, size}] fireballs in flight
 var pickups: Array = []           ## [{kind, pos, size}] released but not yet touched
 var boss = null                   ## the castle's boss {pos, size, hp, alive, phase, timer, dir} or null
 var boss_engaged := false         ## Neon has met it at the goal column already
+var flames: Array = []            ## [{pos, vel, size, age}] Pac-Man's flames in flight
+var thrower = null                ## the street's hovering flame-thrower {pos, size}; null in the castle
+var flame_timer := 0.0            ## s until the next flame is thrown
+var _flame_count := 0             ## index into the castle's flame pattern
+var flames_on := true             ## false: no flame is ever thrown (the thrower still hovers)
 var _boss_min_x := 0.0            ## how far left of its goal this boss will go
 var _used_blocks := {}            ## {Vector2i: true} bricks that already released
 var _broken_blocks := {}          ## {Vector2i: true} bricks smashed away this run
@@ -106,6 +134,94 @@ func start_level(index: int) -> void:
 		_spawn_boss()
 	_reset_player()
 	_reset_enemies()
+	_reset_flames()
+
+
+# ---------------------------------------------------------------- Pac-Man's flames
+
+## The flame beat starts fresh with every level and every respawn: the air is
+## clear, the clock is set. In a level without a boss (the street) Pac-Man's
+## thrower takes up its hover ahead of Neon; in the castle the boss itself
+## breathes the flames, so there is no thrower.
+func _reset_flames() -> void:
+	flames.clear()
+	flame_timer = FLAME_FIRST
+	_flame_count = 0
+	if level().boss:
+		thrower = null
+	else:
+		thrower = {"pos": Vector2(clampf(player["pos"].x + THROWER_LEAD, 0.0,
+				float(level().width) * Level.TILE - THROWER_SIZE.x), THROWER_Y),
+				"size": THROWER_SIZE}
+
+
+func flame_rect(f: Dictionary) -> Rect2:
+	return Rect2(f["pos"], FLAME_SIZE)
+
+
+## One step of the flame beat: the thrower drifts to its spot ahead of Neon,
+## flames are thrown on the level's clock, and every flame flies - tiles mean
+## nothing to fire. Returns the events ("flame_thrown").
+func _step_flames(dt: float) -> Array:
+	var events: Array = []
+	if thrower != null:             # it wants to hover THROWER_LEAD ahead of Neon
+		var target := clampf(player["pos"].x + THROWER_LEAD, 0.0,
+				float(level().width) * Level.TILE - THROWER_SIZE.x)
+		thrower["pos"].x += clampf(target - thrower["pos"].x, -THROWER_SPEED * dt, THROWER_SPEED * dt)
+	if flames_on:
+		flame_timer -= dt
+		if flame_timer <= 0.0 and (not level().boss or boss["alive"]):
+			_throw_flame()          # no castle flames once the boss is down
+			events.append("flame_thrown")
+			flame_timer += FLAME_INTERVAL_CASTLE if level().boss else FLAME_INTERVAL_STREET
+	var right := float(level().width) * Level.TILE
+	for f in flames.duplicate():
+		f["pos"] += f["vel"] * dt
+		f["age"] += dt
+		if f["age"] >= FLAME_LIFE or f["pos"].x >= right or f["pos"].y >= level().bottom_px() \
+				or f["pos"].x + FLAME_SIZE.x <= 0.0 or f["pos"].y + FLAME_SIZE.y <= 0.0:
+			flames.erase(f)         # burnt out, or fully off the level
+	return events
+
+
+## One flame leaves Pac-Man's mouth. In the street it is aimed at where Neon
+## stands right now; in the castle it flies in level from the boss, low-low-
+## high on a fixed pattern. When too many are already flying, the oldest gives
+## way to the newest.
+func _throw_flame() -> void:
+	while flames.size() >= MAX_FLAMES:
+		flames.pop_front()
+	if thrower != null:
+		var from: Vector2 = thrower["pos"] + THROWER_SIZE * 0.5
+		var aim := player_rect().get_center() - from
+		flames.append({"pos": from - FLAME_SIZE * 0.5, "vel": aim.normalized() * FLAME_AIMED_SPEED,
+				"size": FLAME_SIZE, "age": 0.0})
+	else:
+		var floor_y := float(level().goal.y + 1) * Level.TILE
+		var high: bool = CASTLE_FLAME_PATTERN[_flame_count % CASTLE_FLAME_PATTERN.size()] == "high"
+		var centre := Vector2(minf(boss["pos"].x + BOSS_SIZE.x * 0.5,
+				player_rect().get_center().x + CASTLE_FLAME_AHEAD),
+				floor_y - (CASTLE_FLAME_HIGH if high else CASTLE_FLAME_LOW))
+		_flame_count += 1
+		flames.append({"pos": centre - FLAME_SIZE * 0.5, "vel": Vector2(-FLAME_LEVEL_SPEED, 0.0),
+				"size": FLAME_SIZE, "age": 0.0})
+
+
+## Flames against Neon: the same rules as a walker's side hit - the star and
+## fresh grace let them fly on, the shield eats one and shrinks him, anything
+## else costs a life. Returns [] when nothing landed.
+func _flame_hits() -> Array:
+	for f in flames.duplicate():
+		if not player_rect().intersects(flame_rect(f)):
+			continue
+		if star_time > 0.0 or absorb_time > 0.0:
+			continue                    # the flame flies right on past him
+		flames.erase(f)
+		if mushroom:
+			mushroom = false
+			return ["flame_hit"] + _absorb()
+		return ["flame_hit"] + _die("hit")
+	return []
 
 
 # ------------------------------------------------------------------ the boss
@@ -350,6 +466,13 @@ func step(dt: float, input := {}) -> Array:
 		if e["alive"]:
 			_step_enemy(e, dt)
 
+	# --- Pac-Man's flames fly on the clock and burn whoever they touch - a
+	# flame hit lands before any walker does, and can end the step right here.
+	events.append_array(_step_flames(dt))
+	var flame_hit := _flame_hits()
+	if not flame_hit.is_empty():
+		return events + flame_hit
+
 	# --- Fireballs fly, hit walkers and expire.
 	events.append_array(_step_projectiles(dt))
 
@@ -441,6 +564,7 @@ func _die(cause: String) -> Array:
 		return [cause, "lost"]
 	_reset_player()
 	_reset_enemies()
+	_reset_flames()                 # the flames start on him again right away
 	return [cause, "respawn"]
 
 
