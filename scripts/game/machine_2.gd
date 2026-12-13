@@ -82,6 +82,7 @@ const CUES := ["jump", "stomp", "zap", "hurt", "respawn", "bump", "brick", "pick
 const CUE_GAP := 0.12               ## s of play between two rounds of one cue
 ## The level music's volume: well under the cues (their players sit at 0 dB).
 const MUSIC_DB := -8.0
+const QUIT_WAIT_MAX := 2.0          ## closing: longest the exit waits on the audio server (s)
 
 var music_player: AudioStreamPlayer
 var music_theme := ""               ## the theme whose loop is on ("" = no music)
@@ -318,7 +319,10 @@ func music_playing() -> bool:
 
 ## Every sound off: the machine is over, or leaves the tree with it. The
 ## voices just stopped are kept in `_fading` as weak holds only, so a closing
-## run can tell when the audio server has let go of them (see machine_3.gd).
+## run can find them to wait out (see machine_3.gd).
+## Players already out of the tree count too: at a process close the children
+## leave before this machine's `_exit_tree` runs, and their voices stay in the
+## audio server's hands until its mixer has processed the stop.
 func _stop_audio() -> void:
 	audio_on = false
 	music_theme = ""
@@ -327,10 +331,9 @@ func _stop_audio() -> void:
 	if music_player != null:
 		players.append(music_player)
 	for player in players:
-		if player.is_inside_tree():
-			if player.has_stream_playback():
-				_fading.append(weakref(player.get_stream_playback()))
-			player.stop()
+		if player.has_stream_playback():
+			_fading.append(weakref(player.get_stream_playback()))
+		player.stop()
 
 
 ## True while any of the run's cues is still playing.
@@ -349,8 +352,42 @@ func audio_fading() -> bool:
 	return false
 
 
+## Leaving the tree stops every run sound. When it is the whole process that
+## is closing (nothing of ours queued for deletion), the exit also waits until
+## the mixer has played each stopped voice's last fade-out buffer - its
+## position moves past where it stopped - so ObjectDB never finds one still
+## waiting for its mixer at cleanup, the leak machine 3 showed (see
+## machine_3.gd for why the weak holds cannot be the sign here). The cap
+## keeps a stalled audio driver from holding the exit.
 func _exit_tree() -> void:
+	var stopped := []   ## [voice, its position when stopped]
+	# The mixer stays out while the stop and its snapshot are taken: a mix in
+	# between could turn the pause a leaving player asked for back over the
+	# stop, and that voice would never be mixed - or freed - again. Unlocked
+	# before the wait, which needs the mixer.
+	AudioServer.lock()
 	_stop_audio()
+	if not _freed_by_game():
+		for ref in _fading:
+			var voice = ref.get_ref()
+			if voice != null and voice.is_playing():
+				stopped.append([voice, voice.get_playback_position()])
+	AudioServer.unlock()
+	var deadline := Time.get_ticks_msec() + int(QUIT_WAIT_MAX * 1000.0)
+	while Time.get_ticks_msec() < deadline and stopped.any(
+			func(v): return v[0].get_playback_position() == v[1]):
+		OS.delay_msec(1)
+
+
+## True when this node or a parent is queued for deletion: the game goes on
+## and the audio server lets go of the stopped voices by itself.
+func _freed_by_game() -> bool:
+	var node: Node = self
+	while node != null:
+		if node.is_queued_for_deletion():
+			return true
+		node = node.get_parent()
+	return false
 
 
 # -------------------------------------------------------------------- draw

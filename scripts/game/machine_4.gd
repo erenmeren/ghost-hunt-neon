@@ -47,7 +47,7 @@ const NEON_SCREEN_Y := 520.0        ## Neon's height on the screen: the lower pa
 const ORIGIN_X := 80.0              ## the course's left edge on the screen (centred)
 const ESCAPE_GAP := 1600.0          ## --space-escape: Pac-Man's lead at the start
 const BLINK_FPS := 12.0             ## Neon blinks this fast while nothing can touch him
-const QUIT_WAIT_MAX := 2.0          ## standalone: longest the close waits on the audio server (s)
+const QUIT_WAIT_MAX := 2.0          ## closing: longest the exit waits on the audio server (s)
 
 ## The sound: the drone's pitch runs from DRONE_PITCH_FAR (gap DRONE_FAR or
 ## more) to DRONE_PITCH_NEAR (gap closed); in the capture the heartbeat runs
@@ -209,12 +209,15 @@ func _crunch() -> void:
 
 ## Every sound off: the machine is over, or leaves the tree with it. The
 ## voices just stopped are kept in `_fading` as weak holds only, so a closing
-## standalone run can tell when the audio server has let go of them.
+## standalone run can tell when the audio server has let go of them. Players
+## already out of the tree count too: at a process close the children leave
+## before this machine's `_exit_tree` runs, and their voices stay in the audio
+## server's hands until its mixer has processed the stop (see machine_3.gd).
 func _stop_audio() -> void:
 	audio_on = false
 	_fading = []
 	for player in [drone_player, crunch_player, heart_player]:
-		if player != null and player.is_inside_tree():
+		if player != null:
 			if player.has_stream_playback():
 				_fading.append(weakref(player.get_stream_playback()))
 			player.stop()
@@ -245,8 +248,42 @@ func _quit_when_silent() -> void:
 	get_tree().quit(0)
 
 
+## Leaving the tree stops every run sound. When it is the whole process that
+## is closing (nothing of ours queued for deletion), the exit also waits until
+## the mixer has played each stopped voice's last fade-out buffer - its
+## position moves past where it stopped - so ObjectDB never finds one still
+## waiting for its mixer at cleanup, the leak machine 3 showed (see
+## machine_3.gd for why the weak holds cannot be the sign here). The cap
+## keeps a stalled audio driver from holding the exit.
 func _exit_tree() -> void:
+	var stopped := []   ## [voice, its position when stopped]
+	# The mixer stays out while the stop and its snapshot are taken: a mix in
+	# between could turn the pause a leaving player asked for back over the
+	# stop, and that voice would never be mixed - or freed - again. Unlocked
+	# before the wait, which needs the mixer.
+	AudioServer.lock()
 	_stop_audio()
+	if not _freed_by_game():
+		for ref in _fading:
+			var voice = ref.get_ref()
+			if voice != null and voice.is_playing():
+				stopped.append([voice, voice.get_playback_position()])
+	AudioServer.unlock()
+	var deadline := Time.get_ticks_msec() + int(QUIT_WAIT_MAX * 1000.0)
+	while Time.get_ticks_msec() < deadline and stopped.any(
+			func(v): return v[0].get_playback_position() == v[1]):
+		OS.delay_msec(1)
+
+
+## True when this node or a parent is queued for deletion: the game goes on
+## and the audio server lets go of the stopped voices by itself.
+func _freed_by_game() -> bool:
+	var node: Node = self
+	while node != null:
+		if node.is_queued_for_deletion():
+			return true
+		node = node.get_parent()
+	return false
 
 
 # ---------------------------------------------------------------------- play

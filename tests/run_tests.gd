@@ -63,6 +63,12 @@ class ErrorCount extends Logger:
 
 
 func _init() -> void:
+	# `-- --exit-probe=N`: not the suite, just one machine closed with its sound
+	# on (see test_machine_exit_leaks).
+	for a in OS.get_cmdline_user_args():
+		if String(a).begins_with("--exit-probe="):
+			call_deferred("_exit_probe", int(String(a).trim_prefix("--exit-probe=")))
+			return
 	# Run the suite after the tree is initialised (root is only in the tree from
 	# the first iteration on), so tests can add nodes to it and get_viewport().
 	call_deferred("_run_all")
@@ -147,16 +153,18 @@ func _run_all() -> void:
 		"machine_3_keys", "machine_3_scene", "machine_3_quit", "machine_3_clock_and_flags",
 		"machine_3_handoff", "machine_3_field",
 		"machine_3_engine_audio", "machine_3_skid_audio", "machine_3_tire_marks",
+		"machine_3_exit_audio", "machine_exit_leaks",
 		# machine_2_audio_cues plays one voice inside the tree and stops it on
 		# leaving: like machine_4_audio below, it goes early enough that the
 		# rest of the suite gives the audio server time to let that go.
-		"machine_2_audio_cues", "machine_2_music", "machine_2_kill_cues_and_effects",
+		"machine_2_audio_cues", "machine_2_music", "machine_2_exit_audio",
+		"machine_2_kill_cues_and_effects",
 		"machine_2_flame_cues",
 		"machine_3_skid_short_and_soft",
 		"cutscene_intro_audio", "cutscene_escape_audio",
 		# machine_4_audio goes first: its one voice played in the tree needs the
 		# seconds the later tests take before the audio server has let it go.
-		"machine_4_audio", "registry_machine_4", "space_course_layout", "space_controls_and_bounds",
+		"machine_4_audio", "machine_4_exit_audio", "registry_machine_4", "space_course_layout", "space_controls_and_bounds",
 		"space_wall_collision", "space_tunnel_wrap", "space_cracked_rocks", "space_pellets_gap",
 		"space_hazards_lives", "space_checkpoint_respawn", "space_capture_three_hits",
 		"space_course_end", "space_replay_and_demo", "space_hud",
@@ -8314,6 +8322,110 @@ func test_machine_3_engine_audio() -> void:
 	holder.free()
 
 
+## Process close while racing: the children leave the tree before the machine's
+## own _exit_tree runs, so the players are already outside when the stop comes.
+## The close must still reach them - a voice left playing in the audio server's
+## hands at exit is reported there as a leaked stream and playback - and keep
+## its weak holds on the stopped voices for the standalone close to wait out.
+func test_machine_3_exit_audio() -> void:
+	var holder := Node.new()
+	root.add_child(holder)
+	var t := _machine_3()
+	holder.add_child(t["m"])
+	t["m"].start(Registry.context(2, true))
+	check(t["m"].engine_player.playing, "inside the tree the engine is heard")
+	# Leave the tree without being freed: just how a process close finds them.
+	var began := Time.get_ticks_msec()
+	holder.remove_child(t["m"])
+	check(Time.get_ticks_msec() - began < int(t["m"].QUIT_WAIT_MAX * 500.0),
+			"the close waits for the mixer to take the stop, not out the whole cap")
+	check(not t["m"].engine_player.playing, "the close stops the engine")
+	check(not t["m"].engine_player.has_stream_playback(),
+			"and it is really stopped, not just silent, though it left the tree first")
+	check(t["m"]._fading.size() >= 1, "the voice the close stopped is followed out")
+	var weak_only := true
+	for voice in t["m"]._fading:
+		weak_only = weak_only and voice is WeakRef
+	check(weak_only, "only by weak holds, so the machine never keeps a voice alive itself")
+	t["m"].free()
+	holder.free()
+
+
+## The real process close, once per playable machine: a fresh Godot runs
+## `_exit_probe` below, which quits while that machine's sound is being mixed.
+## A voice the close leaves in the audio server's hands shows up only at
+## shutdown, as an ObjectDB leak warning, so that is what is read here - with
+## the exit code and the probe's word that the machine and its sound were on.
+func test_machine_exit_leaks() -> void:
+	var exe := OS.get_executable_path()
+	var project := ProjectSettings.globalize_path("res://")
+	for i in 4:
+		var out := []
+		var code := OS.execute(exe, ["--headless", "--path", project,
+				"--script", "res://tests/run_tests.gd", "--", "--exit-probe=%d" % i], out, true)
+		var text := "\n".join(out)
+		var name: String = Registry.entry(i)["id"]
+		# Errors count from the probe's start on (its run and the shutdown);
+		# what Godot says before that (log file, certificates) is the host's.
+		var start := text.find("[exit-probe] machine %d: start" % (i + 1))
+		var startup := text.substr(0, start) if start >= 0 else text
+		var run := text.substr(start) if start >= 0 else ""
+		eq(code, 0, "machine %d (%s): the close exits cleanly" % [i + 1, name])
+		check(start >= 0, "machine %d (%s): the probe ran" % [i + 1, name])
+		check(run.contains("[exit-probe] machine %d %s: audio on" % [i + 1, name]),
+				"machine %d (%s): its sound is playing when the process quits" % [i + 1, name])
+		check(not text.containsn("leaked"),
+				"machine %d (%s): no ObjectDB leak at exit" % [i + 1, name])
+		check(not run.contains("ERROR"), "machine %d (%s): no error on the way" % [i + 1, name])
+		if code != 0 or start < 0 or text.containsn("leaked") or run.contains("ERROR"):
+			printerr(text)
+		elif startup.contains("ERROR"):
+			print("machine %d (%s): Godot startup diagnostics (not counted):\n%s" % [
+					i + 1, name, startup])
+
+
+## `-- --exit-probe=N`: machine N (0-based) runs in the tree as the app holds
+## it - as a demo, but machine 2 as a keys run with no key held, since its
+## demo is silent - until one of its players is really being mixed: the same
+## voice seen on an earlier frame has moved on from where it was then (a fresh
+## voice already shows a few ms, primed at play()); then the whole process
+## quits right there. Its start marker goes to stderr, in line with errors.
+## Exits 1 if no sound came within PROBE_WAIT - a timer, so a script error
+## here cannot leave the process (and the suite waiting on it) hanging.
+const PROBE_WAIT := 5.0
+func _exit_probe(index: int) -> void:
+	printerr("[exit-probe] machine %d: start" % (index + 1))
+	create_timer(PROBE_WAIT).timeout.connect(func() -> void:
+		printerr("[exit-probe] machine %d: no sound within %.1f s" % [index + 1, PROBE_WAIT])
+		quit(1))
+	var holder := Node.new()
+	root.add_child(holder)
+	var m = load(Registry.scene_for(index)).instantiate()
+	holder.add_child(m)
+	m.start(Registry.context(index, index != 1))
+	var seen := {}   ## player -> [its playback, position] on an earlier frame
+	while true:
+		var players: Array = []
+		match index:
+			0: players = m.game.sfx.values()
+			1: players = [m.music_player]
+			2: players = [m.engine_player]
+			3: players = [m.drone_player]
+		for p in players:
+			if not (p.playing and p.has_stream_playback()):
+				continue
+			var playback: AudioStreamPlayback = p.get_stream_playback()
+			var pos := playback.get_playback_position()
+			if not (seen.has(p) and is_same(seen[p][0], playback)):
+				seen[p] = [playback, pos]   ## a new voice: its first position
+			elif pos > seen[p][1]:
+				print("[exit-probe] machine %d %s: audio on (%s from %.3f s to %.3f s), quitting" % [
+						index + 1, Registry.entry(index)["id"], p.name, seen[p][1], pos])
+				quit(0)
+				return
+		await process_frame
+
+
 ## Tires squeal only when a fast car really slides - once per corner with a
 ## gap before the next, never restarted every frame - and stay quiet at low
 ## speed or on the straight.
@@ -8683,6 +8795,36 @@ func test_machine_2_music() -> void:
 	check(t.music_playing() and t.music_theme == "street", "a new run starts it again")
 	holder.remove_child(t)
 	check(not t.music_playing() and t.music_theme == "", "leaving the tree stops it")
+	t.free()
+	holder.free()
+
+
+## Process close while a run is going: the children leave the tree before the
+## machine's own _exit_tree runs, so the players are already outside when the
+## stop comes. The close must still reach them - a voice left playing in the
+## audio server's hands at exit is reported there as a leaked stream and
+## playback (see test_machine_3_exit_audio) - and keep its weak holds on the
+## stopped voices for the closing run to wait out.
+func test_machine_2_exit_audio() -> void:
+	var holder := Node.new()
+	root.add_child(holder)
+	var t = load(Registry.scene_for(1)).instantiate()
+	holder.add_child(t)
+	t.start(Registry.context(1, false))
+	check(t.music_player.playing, "inside the tree the music is heard")
+	# Leave the tree without being freed: just how a process close finds them.
+	var began := Time.get_ticks_msec()
+	holder.remove_child(t)
+	check(Time.get_ticks_msec() - began < int(t.QUIT_WAIT_MAX * 500.0),
+			"the close waits for the mixer to take the stop, not out the whole cap")
+	check(not t.music_player.playing, "the close stops the music")
+	check(not t.music_player.has_stream_playback(),
+			"and it is really stopped, not just silent, though it left the tree first")
+	check(t._fading.size() >= 1, "the voice the close stopped is followed out")
+	var weak_only := true
+	for voice in t._fading:
+		weak_only = weak_only and voice is WeakRef
+	check(weak_only, "only by weak holds, so the machine never keeps a voice alive itself")
 	t.free()
 	holder.free()
 
@@ -9706,5 +9848,35 @@ func test_machine_4_audio() -> void:
 	holder.remove_child(t["m"])
 	check(not t["m"].audio_on and not t["m"].audio_playing(), "leaving the tree silences it")
 	eq(t["got"]["won"] + t["got"]["lost"] + t["got"]["quit"], 0, "without signalling anything")
+	t["m"].free()
+	holder.free()
+
+
+## Process close while a run is going: the children leave the tree before the
+## machine's own _exit_tree runs, so the players are already outside when the
+## stop comes. The close must still reach them - a voice left playing in the
+## audio server's hands at exit is reported there as a leaked stream and
+## playback (see test_machine_3_exit_audio) - and keep its weak holds on the
+## stopped voices for the closing run to wait out.
+func test_machine_4_exit_audio() -> void:
+	var holder := Node.new()
+	root.add_child(holder)
+	var t := _machine_4()
+	holder.add_child(t["m"])
+	t["m"].start(Registry.context(3, false))
+	check(t["m"].drone_player.playing, "inside the tree the drone is heard")
+	# Leave the tree without being freed: just how a process close finds them.
+	var began := Time.get_ticks_msec()
+	holder.remove_child(t["m"])
+	check(Time.get_ticks_msec() - began < int(t["m"].QUIT_WAIT_MAX * 500.0),
+			"the close waits for the mixer to take the stop, not out the whole cap")
+	check(not t["m"].drone_player.playing, "the close stops the drone")
+	check(not t["m"].drone_player.has_stream_playback(),
+			"and it is really stopped, not just silent, though it left the tree first")
+	check(t["m"]._fading.size() >= 1, "the voice the close stopped is followed out")
+	var weak_only := true
+	for voice in t["m"]._fading:
+		weak_only = weak_only and voice is WeakRef
+	check(weak_only, "only by weak holds, so the machine never keeps a voice alive itself")
 	t["m"].free()
 	holder.free()

@@ -70,7 +70,7 @@ const ENGINE_IDLE_DB := -18.0       ## the engine's volume with the car standing
 const ENGINE_TOP_DB := -6.0         ## ... at full speed, throttle down
 const SKID_MARK_LIFE := 0.5         ## a tire mark fades out this long after it is laid (s)
 const SKID_MARK_MAX := 40           ## most pieces of tire mark on the road at once
-const QUIT_WAIT_MAX := 2.0          ## standalone: longest the close waits on the audio server (s)
+const QUIT_WAIT_MAX := 2.0          ## closing: longest the exit waits on the audio server (s)
 
 var race                            ## the running Race, or null before start
 var art                             ## painted pictures (racing_art.gd), made in _ready
@@ -187,12 +187,15 @@ static func engine_audio_for(speed: float, throttle: bool) -> Dictionary:
 
 ## Every race sound off: the machine is over, or leaves the tree with it. The
 ## voices just stopped are kept in `_fading` as weak holds only, so a closing
-## standalone run can tell when the audio server has let go of them.
+## standalone run can tell when the audio server has let go of them. Players
+## already out of the tree count too: at a process close the children leave
+## before this machine's `_exit_tree` runs, and their voices stay in the audio
+## server's hands until its mixer has processed the stop.
 func _stop_audio() -> void:
 	engine_audible = false
 	_fading = []
 	for player in [engine_player, skid_player]:
-		if player != null and player.is_inside_tree():
+		if player != null:
 			if player.has_stream_playback():
 				_fading.append(weakref(player.get_stream_playback()))
 			player.stop()
@@ -217,8 +220,44 @@ func _quit_when_silent() -> void:
 	get_tree().quit(0)
 
 
+## Leaving the tree stops every race sound. When it is the whole process that
+## is closing (nothing of ours queued for deletion), the exit also waits until
+## the mixer has played each stopped voice's last fade-out buffer: a voice
+## still waiting for that when ObjectDB cleans up leaves Godot reporting its
+## stream and playback as leaked. The sign is the voice's position moving past
+## where it stopped (as in game.gd) - not `audio_fading()`, whose weak holds
+## the audio server only lets go of between frames, and no frame comes while
+## the exit blocks. That takes a mix or so; the cap keeps a stalled audio
+## driver from holding the exit.
 func _exit_tree() -> void:
+	var stopped := []   ## [voice, its position when stopped]
+	# The mixer stays out while the stop and its snapshot are taken: a mix in
+	# between could turn the pause a leaving player asked for back over the
+	# stop, and that voice would never be mixed - or freed - again. Unlocked
+	# before the wait, which needs the mixer.
+	AudioServer.lock()
 	_stop_audio()
+	if not _freed_by_game():
+		for ref in _fading:
+			var voice = ref.get_ref()
+			if voice != null and voice.is_playing():
+				stopped.append([voice, voice.get_playback_position()])
+	AudioServer.unlock()
+	var deadline := Time.get_ticks_msec() + int(QUIT_WAIT_MAX * 1000.0)
+	while Time.get_ticks_msec() < deadline and stopped.any(
+			func(v): return v[0].get_playback_position() == v[1]):
+		OS.delay_msec(1)
+
+
+## True when this node or a parent is queued for deletion: the game goes on
+## and the audio server lets go of the stopped voices by itself.
+func _freed_by_game() -> bool:
+	var node: Node = self
+	while node != null:
+		if node.is_queued_for_deletion():
+			return true
+		node = node.get_parent()
+	return false
 
 
 ## The field as the log prints it, grid order: "NEON", then each AI car with

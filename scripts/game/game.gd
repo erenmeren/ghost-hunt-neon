@@ -30,6 +30,7 @@ signal exit_requested(reason: String)
 const FONT_PATH := "res://assets/fonts/PressStart2P-Regular.ttf"
 const SOUND_DIR := "res://assets/sounds/"
 const SOUNDS := ["waka", "power", "death", "eat_ghost", "win", "lose", "turn"]
+const QUIT_WAIT_MAX := 0.5   ## process closing: longest the exit waits on the audio server (s)
 
 const SCREEN := Vector2(1280, 720)
 const TILE := 22.0
@@ -148,6 +149,40 @@ func _play(sound: String, restart: bool = true) -> void:
 	var p: AudioStreamPlayer = sfx.get(sound)
 	if p != null and (restart or not p.playing):
 		p.play()
+
+
+## Every sound off as the maze leaves the tree. A stopped voice stays in the
+## audio server's hands until its mixer has played the voice's last fade-out
+## buffer; a voice still waiting for that when the process closes is left
+## there, and Godot reports its stream and playback as leaked at exit. So when
+## the whole process is closing (nothing of ours queued for deletion), wait
+## until each stopped voice has moved past where it stopped. The cap keeps a
+## stalled audio driver from holding the exit.
+func _exit_tree() -> void:
+	var stopping := []   ## [playback, position when stopped]
+	for p in sfx.values():
+		if p.has_stream_playback():
+			var voice: AudioStreamPlayback = p.get_stream_playback()
+			if voice.is_playing():
+				stopping.append([voice, voice.get_playback_position()])
+		p.stop()
+	if stopping.is_empty() or _freed_by_game():
+		return
+	var deadline := Time.get_ticks_msec() + int(QUIT_WAIT_MAX * 1000.0)
+	while Time.get_ticks_msec() < deadline and stopping.any(
+			func(v): return v[0].get_playback_position() == v[1]):
+		OS.delay_msec(1)
+
+
+## True when this node or a parent is queued for deletion: the game goes on
+## and the audio server lets go of the stopped voices by itself.
+func _freed_by_game() -> bool:
+	var node: Node = self
+	while node != null:
+		if node.is_queued_for_deletion():
+			return true
+		node = node.get_parent()
+	return false
 
 
 func _build_nodes() -> void:
