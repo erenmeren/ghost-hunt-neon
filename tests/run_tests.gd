@@ -66,6 +66,9 @@ func _init() -> void:
 	# `-- --exit-probe=N`: not the suite, just one machine closed with its sound
 	# on (see test_machine_exit_leaks).
 	for a in OS.get_cmdline_user_args():
+		if String(a) == "--env-draw-probe":
+			call_deferred("_env_draw_probe")
+			return
 		if String(a).begins_with("--exit-probe="):
 			call_deferred("_exit_probe", int(String(a).trim_prefix("--exit-probe=")))
 			return
@@ -103,7 +106,9 @@ func _run_all() -> void:
 		"platform_level_data", "registry_machine_2", "machine_2_scene",
 		"platform_physics_movement", "platform_jump_and_gravity", "platform_collision",
 		"platform_enemy_interaction", "platform_progression",
-		"platform_art_layout", "platform_art_pictures", "platform_art_neon_identity",
+		"platform_art_layout", "platform_art_pictures", "platform_art_scenery",
+		"platform_art_foreground_materials", "platform_ground_courses",
+		"machine_2_environment_draw", "platform_art_neon_identity",
 		"machine_2_poses",
 		"platform_art_powerups", "platform_art_flower_contrast",
 		"machine_2_powerups", "machine_2_powerup_preview",
@@ -2856,6 +2861,276 @@ func test_platform_art_pictures() -> void:
 			yellow.append(key)
 	eq(cyan, [], "cyan is Neon's alone")
 	eq(yellow, [], "yellow is Pac-Man's alone")
+
+
+## The full production environment must reach the screen on real frames, not
+## just exist as textures: street draws its registered sky strip and sewer
+## wall; castle layers torch glow, the colonnade and flames behind its chains
+## with no legacy window blits. Runs the real scene in a subprocess (see
+## _env_draw_probe) and reads back what one frame of each theme asked for.
+func test_machine_2_environment_draw() -> void:
+	var exe := OS.get_executable_path()
+	var project := ProjectSettings.globalize_path("res://")
+	var out := []
+	var code := OS.execute(exe, ["--headless", "--path", project,
+			"--script", "res://tests/run_tests.gd", "--", "--env-draw-probe"], out, true)
+	var text := "\n".join(out)
+	# Like the exit probes, distinguish host startup diagnostics from errors
+	# during the run. A script error anywhere still invalidates the probe.
+	var start := text.find("[env-draw-probe] start")
+	var completed := code == 0 and start >= 0 and text.contains("[env-draw-probe] done") \
+			and text.find("ERROR:", start) < 0 and not text.contains("SCRIPT ERROR")
+	check(completed, "environment probe: the real-frame run completed")
+	if not completed:
+		printerr(text)
+		return
+	var street := _env_probe_keys(text, "street")
+	var castle := _env_probe_keys(text, "castle")
+	check(street.has("s:sky"), "environment probe (street): draws the registered sky strip")
+	check(street.has("s:far") and street.has("s:mid") and street.has("s:near"),
+			"environment probe (street): its three parallax strips scroll")
+	check(street.any(func(k: String) -> bool: return k.begins_with("b:cloud_")),
+			"environment probe (street): clouds drift across the sky")
+	check(street.has("s:under_street"),
+			"environment probe (street): the sewer wall fills below the floor")
+	check(street.any(func(k: String) -> bool: return k.contains("_ground_")),
+			"environment probe (street): the ground tiles draw")
+	check(castle.has("s:wall"), "environment probe (castle): the hall's brick wall scrolls")
+	check(not castle.has("b:window"),
+			"environment probe (castle): no legacy window blits over the colonnade")
+	check(castle.has("s:columns"), "environment probe (castle): the colonnade stands behind the hall")
+	check(castle.has("b:glow"), "environment probe (castle): torchlight glows on the wall")
+	check(castle.any(func(k: String) -> bool: return k.begins_with("b:flame_")),
+			"environment probe (castle): flames flicker on the holders")
+	check(castle.has("s:chains"), "environment probe (castle): chains hang in front")
+	check(castle.has("s:under_castle"),
+			"environment probe (castle): the vaulted rock fills below the floor")
+	# The halo enters first, then the flame. At cam 182 the fourth holder
+	# is on the edge, and both pictures must move one pixel with it at 183.
+	for cam in TORCH_COLUMNS:
+		var draws := _env_probe_keys(text, "edge%d" % cam)
+		var origin: int = TORCH_COLUMNS[cam]
+		var holder := origin + 690 * 2   # fourth iron cup in the column strip
+		check(draws.has("columns@%d:0" % origin), "cam %d: column strip position" % cam)
+		check(draws.has("glow@%d:124" % (holder - 80 - 2)),
+				"cam %d: the visible halo follows the holder, including its flicker" % cam)
+		if holder - 11 < Machine2.SCREEN.x:
+			check(draws.has("flame_0@%d:172" % (holder - 11)),
+					"cam %d: the visible flame sits on the holder" % cam)
+
+
+## The recorded keys of one theme's frames from the probe's output, as an array.
+func _env_probe_keys(text: String, theme: String) -> Array:
+	var at := text.find("[env-draw-probe] %s " % theme)
+	if at < 0:
+		return []
+	var line := text.substr(at).split("\n")[0]
+	return line.trim_prefix("[env-draw-probe] %s " % theme).split(",")
+
+
+## Street and castle scenery: every backdrop layer of the shipped look -
+## the street's sky, clouds and three skyline strips, the castle's wall,
+## windows, columns, glow, flames and chains - exists as its own image with a
+## texture, sized for the full backdrop, tiled seamlessly where it scrolls.
+func test_platform_art_scenery() -> void:
+	var art := PlatformArt.new()
+	var layers := {
+		"street": ["sky", "cloud_0", "cloud_1", "cloud_2", "far", "mid", "near"],
+		"castle": ["wall", "window", "columns", "glow", "flame_0", "flame_1", "flame_2", "chains"],
+	}
+	for theme in layers:
+		for key in layers[theme]:
+			var label := "%s scenery '%s'" % [theme, key]
+			if not art.images.has(key):
+				check(false, "%s is missing" % label)
+				continue
+			var img: Image = art.images[key]
+			check(img.get_width() > 0 and img.get_height() > 0, "%s is empty" % label)
+			check(art.textures.has(key), "%s has no texture" % label)
+	for key in ["far", "mid", "near"]:
+		if not art.images.has(key):
+			continue
+		var img: Image = art.images[key]
+		check(img.get_height() >= 200, "street '%s' fills the backdrop height" % key)
+	if art.images.has("wall"):
+		var wall: Image = art.images["wall"]
+		var solid := true
+		for y in range(0, wall.get_height(), 7):
+			for x in range(0, wall.get_width(), 13):
+				if wall.get_pixel(x, y).a <= 0.5:
+					solid = false
+		check(solid and wall.get_width() >= 640, "castle 'wall' is a full backdrop")
+		check(wall.get_width() % 32 == 0, "castle 'wall' repeats on its brick pattern")
+	var source := FileAccess.get_file_as_string("res://scripts/game/platform_art.gd")
+	for needle in [".work/", "platform-visuals", "skin_a"]:
+		check(not source.contains(needle), "production art does not read %s" % needle)
+
+
+## The foreground must be the material that actually draws: the
+## street's cream pavement cap over its brick foundation with a steel service
+## pipe through the footing, and the castle's pale capstone over violet-to-
+## maroon masonry above the lava seam - not the former grass/earth/slate. And
+## every sideways-repeating production texture keeps its rhythm across the
+## wrap edge: the street's pipe joints, the castle wall's mortar courses, the
+## hedge top and the lava seam all meet themselves where the strip repeats.
+func test_platform_art_foreground_materials() -> void:
+	var art := PlatformArt.new()
+	# --- material identity, street: cream cap over brick, pipe through footing ---
+	for key in ["street_ground_top_0", "street_ground_top_1"]:
+		check(_has_colour(art.images[key], Color("fff7e4")) and _has_colour(art.images[key], Color("eddcc0")),
+				"%s wears the cream pavement cap" % key)
+	for key in ["street_ground_fill_0", "street_ground_fill_1"]:
+		check(_has_any_colour(art.images[key], [Color("84494f"), Color("7a434c"), Color("8c5252")])
+				and _has_colour(art.images[key], Color("532a3a")),
+				"%s is the brick foundation" % key)
+	var under: Image = art.images["under_street"]
+	check(_has_colour(under, Color("532a3a")) and _has_colour(under, Color("aab7d3"))
+			and _has_colour(under, Color("5c3a4e")),
+			"the street's underground is brick footing with a steel service pipe")
+	var earth: Array = [PlatformArt.GRASS_OUT]
+	earth.append_array(PlatformArt.GRASS)
+	earth.append_array(PlatformArt.EARTH)
+	for key in art.images:
+		if not (key.begins_with("street_ground_") or key == "under_street"):
+			continue
+		var old := []
+		for c in earth:
+			if _has_colour(art.images[key], c):
+				old.append(c.to_html())
+		eq(old, [], "%s is no longer the former grass and earth" % key)
+	# --- material identity, castle: pale cap over violet/maroon masonry on lava ---
+	for key in ["castle_ground_top_0", "castle_ground_top_1"]:
+		check(_has_colour(art.images[key], Color("f6f2ff")) and _has_colour(art.images[key], Color("d2caee")),
+				"%s wears the pale capstone" % key)
+	for key in ["castle_ground_fill_0", "castle_ground_fill_1"]:
+		check(_has_any_colour(art.images[key], [Color("7870ac"), Color("6a629c"), Color("5a528c")])
+				and _has_colour(art.images[key], Color("241c44")),
+				"%s is the violet masonry" % key)
+	var rock: Image = art.images["under_castle"]
+	check(_has_any_colour(rock, [Color("918bc2"), Color("847cb6")]) and _has_colour(rock, Color("96383c"))
+			and _has_colour(rock, PlatformArt.LAVA[0]),
+			"the castle's underground is violet/maroon masonry on the lava seam")
+	for key in art.images:
+		if not (key.begins_with("castle_ground_") or key == "under_castle"):
+			continue
+		var old := []
+		for c in PlatformArt.STONE:
+			if _has_colour(art.images[key], c):
+				old.append(c.to_html())
+		eq(old, [], "%s is no longer the former slate" % key)
+	# --- repeat boundaries at the wrap edge ---
+	var w := under.get_width()
+	var joint := PlatformArt._code(Color("c4d0e8"))
+	var joints: Array = []
+	for x in w:
+		if under.get_pixel(x, 54).to_rgba32() == joint \
+				and (x == 0 or under.get_pixel(x - 1, 54).to_rgba32() != joint):
+			joints.append(x)
+	var gaps: Array = []
+	for i in range(1, joints.size()):
+		gaps.append(joints[i] - joints[i - 1])
+	if not joints.is_empty():
+		gaps.append(joints[0] + w - joints[-1])
+	check(joints.size() >= 2 and gaps.all(func(g: int) -> bool: return g == gaps[0]),
+			"the street's service pipe keeps its joint spacing across the repeat")
+	var lava := PlatformArt._code(PlatformArt.LAVA[0])
+	var seam_at := func(x: int) -> int:
+		for y in range(80, rock.get_height()):
+			if rock.get_pixel(x, y).to_rgba32() == lava:
+				return y
+		return -1
+	var ends := [seam_at.call(0), seam_at.call(rock.get_width() - 1)]
+	check(ends[0] > 0 and ends[1] > 0 and absi(ends[0] - ends[1]) <= 1,
+			"the castle's lava seam meets itself across the repeat (rows %s)" % str(ends))
+	var wall: Image = art.images["wall"]
+	var mortar := PlatformArt._code(Color("1c1638"))
+	var lines: Array = []
+	for x in wall.get_width():
+		if wall.get_pixel(x, 170).to_rgba32() == mortar:
+			lines.append(x)
+	var brick_gaps: Array = []
+	for i in range(1, lines.size()):
+		brick_gaps.append(lines[i] - lines[i - 1])
+	if not lines.is_empty():
+		brick_gaps.append(lines[0] + wall.get_width() - lines[-1])
+	check(not lines.is_empty() and brick_gaps.all(func(g: int) -> bool: return g == 32),
+			"the castle wall's mortar courses keep their 32-pixel rhythm across the repeat")
+	# These staggered courses split a single brick at the repeat, away from
+	# the ceiling/floor dither. Its two interior halves must have one shade.
+	for y in [84, 116, 148, 180]:
+		eq(wall.get_pixel(767, y), wall.get_pixel(0, y),
+				"castle wall: one brick spans x=767/0 at y=%d" % y)
+	var near: Image = art.images["near"]
+	var hedge_at := func(x: int) -> int:
+		for y in range(218, near.get_height()):
+			if near.get_pixel(x, y).to_rgba32() == PlatformArt._code(Color("63b874")):
+				return y
+		return -1
+	var hedge := [hedge_at.call(0), hedge_at.call(near.get_width() - 1)]
+	check(hedge[0] > 0 and hedge[1] > 0 and absi(hedge[0] - hedge[1]) <= 1,
+			"the street hedge's top meets itself across the repeat (rows %s)" % str(hedge))
+
+
+## Assemble the actual tile pictures in level order, including the different
+## variants, the top/fill join and the runs on the far side of every pit.
+func test_platform_ground_courses() -> void:
+	var art := PlatformArt.new()
+	for level in PlatformLevel.all_levels():
+		var lay := PlatformArt.layout(level)
+		var street: bool = lay["theme"] == "street"
+		var floor_img := Image.create_empty(level.width * 16, 32, false, Image.FORMAT_RGBA8)
+		var mortar := Color("532a3a") if street else Color("241c44")
+		var top: int = level.height - 2
+		for tx in level.width:
+			for row in 2:
+				var key: String = lay["keys"][(top + row) * level.width + tx]
+				if key != "":
+					floor_img.blit_rect(art.images[key], Rect2i(0, 0, 16, 16), Vector2i(tx * 16, row * 16))
+		for pit in lay["pits"]:
+			for lip in [pit["x0"] * 16 - 1, (pit["x1"] + 1) * 16]:
+				var inward := -1 if lip % 16 == 15 else 1
+				for y in [0, 8, 20]:
+					eq(floor_img.get_pixel(lip, y), PlatformArt.OUT, "pit outline at %d,%d" % [lip, y])
+				eq(floor_img.get_pixel(lip + inward, 8), mortar, "shaded pit edge at %d" % lip)
+				if street:
+					eq(floor_img.get_pixel(lip + inward, 1), Color("f0763a"), "paint on lip %d" % lip)
+		var height := 5 if street else 11
+		for y in range(6, 32):
+			var course := (y - 6) / height
+			var bed := (y - 6) % height == height - 1
+			var width: int = 12 if street else [32, 27, 22][course]
+			var first := -1
+			var wrong := 0
+			var split := 0
+			for x in floor_img.get_width():
+				var pixel := floor_img.get_pixel(x, y)
+				if pixel.a == 0.0 or pixel == PlatformArt.OUT:
+					continue
+				# The inner shadow next to a pit also uses the mortar colour.
+				if (x > 0 and floor_img.get_pixel(x - 1, y) == PlatformArt.OUT) or (
+						x + 1 < floor_img.get_width() and floor_img.get_pixel(x + 1, y) == PlatformArt.OUT):
+					continue
+				if first == -1 and pixel == mortar:
+					first = x
+				if (pixel == mortar) != (bed or (first >= 0 and (x - first) % width == 0)):
+					wrong += 1
+				# Compare the same dither phase inside a brick crossing a tile
+				# boundary, clear of the light and shadow beside each joint.
+				if not bed and first >= 0 and x % 16 == 2 and x > 4 and floor_img.get_pixel(x - 4, y).a > 0.0 \
+						and (x - first) % width in range(6, width - 1):
+					if pixel != floor_img.get_pixel(x - 4, y):
+						split += 1
+			var label := "%s y=%d (%dpx courses)" % [level.level_name, y, width]
+			check(first >= 0 and first < width and wrong == 0, "%s: continuous mortar" % label)
+			eq(split, 0, "%s: no shade change inside a brick at tile joins" % label)
+
+
+## True if any colour of `cols` is painted somewhere in `img`.
+func _has_any_colour(img: Image, cols: Array) -> bool:
+	for c in cols:
+		if _has_colour(img, c):
+			return true
+	return false
 
 
 ## The rows of a Neon sprite as text, one letter a pixel: "." nothing, "o" the
@@ -8424,6 +8699,66 @@ func _exit_probe(index: int) -> void:
 				quit(0)
 				return
 		await process_frame
+
+
+## `-- --env-draw-probe`: not the suite, just machine 2's real scene run through
+## actual frames while a spy records texture keys in each theme and the
+## torch positions as the next column enters the frame. The start marker goes
+## to stderr like errors; a timer so a script error here cannot leave the
+## process (and the suite waiting on it) hanging.
+const ENV_PROBE_WAIT := 8.0
+const TORCH_COLUMNS := {90: -50, 170: -94, 182: -100, 183: -101}   # camera -> strip x
+func _env_draw_probe() -> void:
+	printerr("[env-draw-probe] start")
+	create_timer(ENV_PROBE_WAIT).timeout.connect(func() -> void:
+		printerr("[env-draw-probe] timed out")
+		quit(1))
+	root.add_child(EnvDrawProbe.new())
+
+
+class EnvDrawProbe extends Node2D:
+	## Hosts the machine scene under a recording script and lets real frames
+	## run. set_script must come before add_child, or _ready's work (the UI
+	## font) is wiped when the spy script replaces it.
+	func _ready() -> void:
+		var m = load(Registry.scene_for(1)).instantiate()
+		m.set_script(EnvDrawSpy)
+		add_child(m)
+		m.start(Registry.context(1, false))
+		m.run.start_level(0)
+		for i in 8:
+			await get_tree().process_frame
+		print("[env-draw-probe] street %s" % ",".join(m.keys))
+		m.keys.clear()
+		m.run.start_level(1)
+		for i in 8:
+			await get_tree().process_frame
+		print("[env-draw-probe] castle %s" % ",".join(m.keys))
+		m.set_process(false)
+		m.anim_t = 0.0
+		for cam in TORCH_COLUMNS:
+			m.run.player["pos"].x = m.SCREEN.x * 0.5 + cam
+			m.keys.clear()
+			m.queue_redraw()
+			await m.draw
+			await get_tree().process_frame
+			print("[env-draw-probe] edge%d %s" % [cam, ",".join(m.keys)])
+		printerr("[env-draw-probe] done")
+		get_tree().quit(0)
+
+
+class EnvDrawSpy extends "res://scripts/game/machine_2.gd":
+	var keys := []
+
+	func _blit(key: String, pos: Vector2, tint := Color.WHITE) -> void:
+		keys.append("b:" + key)
+		if key == "columns" or key == "glow" or key.begins_with("flame_"):
+			keys.append("%s@%d:%d" % [key, roundi(pos.x), roundi(pos.y)])
+		super(key, pos, tint)
+
+	func _strip(key: String, shift: float, y: float) -> void:
+		keys.append("s:" + key)
+		super(key, shift, y)
 
 
 ## Tires squeal only when a fast car really slides - once per corner with a

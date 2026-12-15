@@ -36,11 +36,11 @@ const GRASS_OUT := Color("14502a")
 const EARTH := [Color("b86a32"), Color("d98c4a"), Color("8e4a22")]
 const CAP := [Color("8590b8"), Color("c3cce8"), Color("4e5680")]
 const STONE := [Color("5b6390"), Color("7480ac"), Color("343a5e")]
-const METAL_STREET := [Color("d9703a"), Color("ffb07a"), Color("9a3f1e")]
-const METAL_CASTLE := [Color("6e5aa8"), Color("a994e0"), Color("40306e")]
+const METAL_STREET := [Color("e0782e"), Color("ffc884"), Color("b8521e")]
+const METAL_CASTLE := [Color("8468d2"), Color("b9a2f4"), Color("54409a")]
 const STEEL := [Color("ffffff"), Color("c4d2e2"), Color("8fa0b8"), Color("5e6c88"), Color("3e4864")]
-const WOOD_STREET := [Color("c98a3c"), Color("f2c078"), Color("8a5220")]
-const WOOD_CASTLE := [Color("8a5a3a"), Color("b98458"), Color("553222")]
+const WOOD_STREET := [Color("dc9e5c"), Color("f6cc8e"), Color("b87a40")]
+const WOOD_CASTLE := [Color("a8744a"), Color("c89868"), Color("845430")]
 const PLATE := [Color("f2e8d0"), Color("ffffff"), Color("c9b48f")]
 const IRON := [Color("6a7090"), Color("9aa2c8"), Color("454a6a")]
 const KEEP := [Color("6b7699"), Color("a9b4d6"), Color("3e4666")]   ## the boss's stone
@@ -108,7 +108,6 @@ const SPARKS := [
 	["", "...y", "...y", ".yywyy", "...y", "...y"],
 	["", "", "..y.y", "...w", "..y.y"],
 ]
-const CHAIN_RING := ["..llll", ".li..id", ".l....d", ".l....d", ".i....d", ".id..dd", "..dddd"]
 ## The effects' pictures (eye only): Neon's dust puff, the burst of a kill and
 ## its floating score. Kept clear of Neon's cyan and Pac-Man's yellow: cream
 ## dust, a white-and-plug-pink burst for a stomp, embers for a fireball kill.
@@ -137,9 +136,9 @@ const HATCH_ART := Vector2i(8, 8)           ## the loose lid of a block's centre
 # question in the block's own hot colour; a brick is pale, coursed and split.
 const BLOCK_THEMES := ["street", "castle"]
 const BLOCK_CATEGORIES := ["item", "brick"]
-const BLOCK_HOT := {"street": Color("ffe0c0"), "castle": Color("ff8a2a")}    ## the rivet colours of the metal
-const BLOCK_SHINE := {"street": WHITE, "castle": EMBER_HI}                  ## the lit ends of the sign
-const BLOCK_SCREEN := Color("22183a")       ## the unlit window: the dark of BOOT
+const BLOCK_HOT := {"street": Color("ffd9a0"), "castle": Color("ff9a3a")}    ## the rivet colours of the metal
+const BLOCK_SHINE := {"street": Color("fff6e0"), "castle": Color("ffd9a0")}  ## the lit ends of the sign
+const BLOCK_SCREEN := Color("2b1a3a")       ## the unlit window: the dark of the castle hall
 const BLOCK_SIGN := [".####.", "##..##", "....##", "...##.", "..##..", "......", "..##..", "..##.."]
 ## The split through a brick, top to bottom, and its two chipped corners.
 const BLOCK_CRACK := [
@@ -327,6 +326,8 @@ static func layout(level) -> Dictionary:
 				cables.append({"tile": Vector2i(x, y), "key": "cables_2"})
 			elif key == "conduit_top_s":
 				cables.append({"tile": Vector2i(x, y), "key": "cables_1"})
+	for tile in _ground_tiles(level):
+		keys[tile.y * level.width + tile.x] = tile.key
 	var pits: Array = []
 	var bottom: int = level.height - 1
 	var x := 0
@@ -346,14 +347,29 @@ static func layout(level) -> Dictionary:
 	return {"theme": theme, "keys": keys, "cables": cables, "pits": pits}
 
 
+## Number the variants of each ground shape in level order. The layout and
+## the one-time bake use the same finite set, including exposed pit edges.
+static func _ground_tiles(level) -> Array:
+	var theme := theme_of(level)
+	var counts := {}
+	var tiles := []
+	for y in level.height:
+		for x in level.width:
+			if glyph(level, x, y) != "#":
+				continue
+			var top := glyph(level, x, y - 1) != "#"
+			var l: bool = x > 0 and glyph(level, x - 1, y) != "#"
+			var r: bool = x < level.width - 1 and glyph(level, x + 1, y) != "#"
+			var shape := "%s_ground_%s%s%s" % [theme, "top" if top else "fill",
+					"_l" if l else "", "_r" if r else ""]
+			var v: int = counts.get(shape, 0)
+			counts[shape] = v + 1
+			tiles.append({"key": "%s_%d" % [shape, v], "x": x, "y": y, "top": top, "l": l, "r": r})
+	return tiles
+
+
 static func _tile_key(level, theme: String, x: int, y: int) -> String:
 	match glyph(level, x, y):
-		"#":
-			var top := glyph(level, x, y - 1) != "#"
-			var l := x > 0 and glyph(level, x - 1, y) != "#"
-			var r: bool = x < level.width - 1 and glyph(level, x + 1, y) != "#"
-			return "%s_ground_%s%s%s_%d" % [theme, "top" if top else "fill",
-					"_l" if l else "", "_r" if r else "", (x * 7 + y * 3) % 2]
 		"B":
 			return theme + "_metal"
 		"P":
@@ -449,6 +465,33 @@ static func _stamp(dst: Image, src: Image, at := Vector2i.ZERO) -> void:
 
 static func _hash(a: int, b: int, c: int) -> int:
 	return ((a * 73856093) ^ (b * 19349663) ^ (c * 83492791)) & 0x7fffffff
+
+
+## A second hash, the one the scenery bakes use so their towns and walls
+## repeat in the same pattern every time.
+static func _hsh(a: int, b := 0, c := 0) -> int:
+	var h := (a * 0x9E3779B1 + b * 0x85EBCA77 + c * 0xC2B2AE3D + 0x27D4EB2F) & 0xffffffff
+	h ^= h >> 16
+	h = (h * 0x85EBCA6B) & 0xffffffff
+	h ^= h >> 13
+	h = (h * 0xC2B2AE35) & 0xffffffff
+	h ^= h >> 16
+	return h & 0x7fffffff
+
+
+## The ordered-dither threshold of a pixel, 0 .. 1.
+static func _bayer(x: int, y: int) -> float:
+	return ([0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5][(y & 3) * 4 + (x & 3)]
+			+ 0.5) / 16.0
+
+
+## The colour of a ramp at `v` (0 .. 1), dithered between its steps.
+static func _ramp(cols: Array, v: float, x: int, y: int, seam := 1.0) -> Color:
+	var f := clampf(v, 0.0, 1.0) * (cols.size() - 1)
+	var i := int(floor(f))
+	if clampf((f - i - 0.5) / seam + 0.5, 0.0, 1.0) > _bayer(x, y):
+		i += 1
+	return cols[mini(i, cols.size() - 1)]
 
 
 ## A dark line around everything painted so far.
@@ -611,14 +654,14 @@ func _build_plug() -> void:
 # -------------------------------------------------------------------- tiles
 
 func _build_tiles() -> void:
-	for flags in 8:
-		var top := (flags & 1) != 0
-		var l := (flags & 2) != 0
-		var r := (flags & 4) != 0
-		for v in 2:
-			var tail := "%s%s%s_%d" % ["top" if top else "fill", "_l" if l else "", "_r" if r else "", v]
-			_add("street_ground_" + tail, _street_ground(top, l, r, v))
-			_add("castle_ground_" + tail, _castle_ground(top, l, r))
+	for level in Level.all_levels():
+		var street := theme_of(level) == "street"
+		for tile in _ground_tiles(level):
+			var x0: int = tile.x * T
+			if street:
+				_add(tile.key, _street_ground(tile.top, tile.l, tile.r, x0))
+			else:
+				_add(tile.key, _castle_ground(tile.top, tile.l, tile.r, x0))
 	_add("street_metal", _metal(METAL_STREET, Color("ffe0c0")))
 	_add("castle_metal", _metal(METAL_CASTLE, Color("ff8a2a")))
 	for top in [false, true]:
@@ -645,36 +688,84 @@ func _edges(img: Image, top: bool, l: bool, r: bool, shade: Color) -> void:
 		_box(img, T - 2, from, 1, T - from, shade)
 
 
-## Street ground: warm earth, grass on top where the tile is open above.
-func _street_ground(top: bool, l: bool, r: bool, v: int) -> Image:
-	var img := _speckled(T, T, EARTH, 40 + v)
-	if top:
-		_box(img, 0, 0, T, 1, GRASS_OUT)
-		_box(img, 0, 1, T, 1, GRASS[1])
-		_box(img, 0, 2, T, 2, GRASS[0])
-		_box(img, 0, 4, T, 1, GRASS[2])
-		for x in T:
-			if (x + v * 2) % 4 < 2:         # tufts hanging into the earth
-				img.set_pixel(x, 4, GRASS[0])
-				img.set_pixel(x, 5, GRASS[2])
-			else:
-				img.set_pixel(x, 5, EARTH[2])
-	_edges(img, top, l, r, EARTH[2])
+## Street ground: a cream pavement cap over the brick wall of the street's
+## foundation. `ry` is the row within one continuous section (the
+## cap only exists at its top); bricks are 12 wide in 5-row courses, every
+## other course shifted, with hazard paint on a lip that opens on a pit.
+func _street_ground(top: bool, l: bool, r: bool, x0: int) -> Image:
+	var img := _new(T, T)
+	for y in T:
+		var ry := y if top else y + T
+		if top and ry < 6:
+			var cap := Color("5a3640")      # the dark line under the capstone
+			if ry == 0:
+				cap = Color("fff7e4")
+			elif ry < 4:
+				cap = Color("eddcc0")
+			elif ry == 4:
+				cap = Color("c9b494")
+			_box(img, 0, y, T, 1, cap)
+		else:
+			var course := (ry - 6) / 5
+			var iy := (ry - 6) % 5
+			var start := x0 + (course % 2) * 6 + _hsh(course, 0, 71) % 3
+			for x in T:
+				var bx := start + x
+				var ix := bx % 12
+				if iy == 4 or ix == 11:
+					img.set_pixel(x, y, Color("532a3a"))       # the mortar
+					continue
+				var c: Color = [Color("84494f"), Color("7a434c"), Color("8c5252"),
+						Color("84494f"), Color("6a3b47")][_hsh(bx / 12, course, 72) % 5]
+				if iy == 0:
+					c = c.lightened(0.12)
+				elif iy == 3 or ix == 10:
+					c = c.darkened(0.14)
+				img.set_pixel(x, y, c)
+	if top and (l or r):                    # hazard paint on the lip beside a pit
+		for k in 8:
+			for ry in range(1, 5):
+				var x := 1 + k if l else T - 2 - k
+				img.set_pixel(x, ry, Color("f0763a") if ((k + ry) / 3) % 2 == 0 else Color("fff7e4"))
+	_edges(img, top, l, r, Color("532a3a"))
 	return img
 
 
-## Castle ground: slate masonry under a lighter capstone.
-func _castle_ground(top: bool, l: bool, r: bool) -> Image:
-	var img := _masonry(T, T, STONE)
-	if top:
-		_box(img, 0, 0, T, 1, OUT)
-		_box(img, 0, 1, T, 1, CAP[1])
-		_box(img, 0, 2, T, 2, CAP[0])
-		_box(img, 0, 4, T, 1, CAP[2])
-		_box(img, 0, 5, T, 1, OUT)
-		_box(img, 7, 2, 1, 3, CAP[2])
-		_box(img, 15, 2, 1, 3, CAP[2])
-	_edges(img, top, l, r, STONE[2])
+## Castle ground: a pale capstone over courses of lavender masonry that cool
+## towards maroon with depth (the castle hall floor).
+func _castle_ground(top: bool, l: bool, r: bool, x0: int) -> Image:
+	var img := _new(T, T)
+	var tones := [Color("7870ac"), Color("6a629c"), Color("5a528c"), Color("4a427a"),
+			Color("3e3468"), Color("4e2c56"), Color("70304a"), Color("96383c")]
+	for y in T:
+		var fy := y - 6 if top else y + 10  # fill tiles sit deeper in the wall
+		if top and y < 6:
+			var cap := Color("2c2348")      # the dark line under the capstone
+			if y == 0:
+				cap = Color("f6f2ff")
+			elif y < 4:
+				cap = Color("d2caee")
+			elif y == 4:
+				cap = Color("9c92c8")
+			_box(img, 0, y, T, 1, cap)
+			continue
+		var course := fy / 11
+		var iy := fy % 11
+		var wide: int = [32, 27, 22][course]
+		var start := x0 + course * 13 + _hsh(course, 82) % 7
+		for x in T:
+			var bx := start + x
+			var ix := bx % wide
+			if iy == 10 or ix == wide - 1:
+				img.set_pixel(x, y, Color("241c44"))           # the mortar
+				continue
+			var c: Color = _ramp(tones, (fy + _hsh(bx / wide, course, 83) % 9 - 4) / 108.0, x, y)
+			if iy == 0 or ix == 0:
+				c = c.lightened(0.16)
+			elif iy == 9 or ix == wide - 2:
+				c = c.darkened(0.2)
+			img.set_pixel(x, y, c)
+	_edges(img, top, l, r, Color("241c44"))
 	return img
 
 
@@ -1211,10 +1302,10 @@ const FOG_ROW := 66                         ## where a street pit swallows the l
 func _build_underground() -> void:
 	_add("under_street", _under_street())
 	_add("under_castle", _under_castle())
-	_add("shaft_street", _shaft([Color("4a2a22"), Color("3c2020"), Color("2e1820"),
-			Color("22121c"), Color("180c16"), Color("120a14")], Color("5a342a"), false))
-	_add("shaft_castle", _shaft([Color("221a36"), Color("2a1c36"), Color("3a1e34"),
-			Color("55222e"), Color("7a2a24"), Color("9a3420")], Color("140f24"), true))
+	_add("shaft_street", _shaft([Color("4a2c44"), Color("38203a"), Color("28162c"),
+			Color("1a0e1e"), Color("100812")], Color("5a3a52"), true))
+	_add("shaft_castle", _shaft([Color("2a2044"), Color("321f40"), Color("4a2140"),
+			Color("7a2a38"), Color("b03a30")], Color("140f24"), true))
 	for i in 2:
 		_add("lava_%d" % i, _lava(i))
 	var fog := _new(T, SHAFT_ROWS - FOG_ROW)
@@ -1225,59 +1316,69 @@ func _build_underground() -> void:
 	_add("pit_fog", fog)
 
 
-## The street's earth in cross-section: topsoil, clay, deep earth and bedrock,
-## with stones and an old buried cable. Repeats sideways.
+## The street's foundation in cross-section: the brick wall under the pavement
+## giving out to big uneven footing stones that darken with depth, and a steel
+## service pipe with joints running through them. Repeats sideways.
 func _under_street() -> Image:
 	var w := UNDER_SIZE.x
 	var h := UNDER_SIZE.y
-	var img := _speckled(w, h, EARTH, 40)
-	var clay := [Color("9a4f28"), Color("b86a32"), Color("7a3a1e")]
-	var deep := [Color("6a3420"), Color("86462a"), Color("4e2418")]
-	var rock := [Color("4a2c48"), Color("66406a"), Color("341e36")]
-	for x in w:
-		var u := TAU * x / w
-		var b1 := 14 + int(round(3.0 * sin(u * 2.0) + 2.0 * sin(u * 5.0 + 1.0)))
-		var b2 := 40 + int(round(4.0 * sin(u * 3.0 + 2.0) + 2.0 * sin(u * 7.0)))
-		var b3 := 68 + int(round(3.0 * sin(u * 4.0 + 0.5)))
-		for y in range(b1, h):
-			var band: Array = clay if y < b2 else (deep if y < b3 else rock)
-			var c: Color = band[0]
-			if y == b1 or y == b2 or y == b3:
-				c = band[2]
-			elif y == b1 + 1 or y == b2 + 1 or y == b3 + 1:
-				c = band[1]
-			else:
-				var k := _hash(x, y, 3) % 37
-				if k == 0:
-					c = band[2]
-				elif k == 1:
-					c = band[1]
+	var img := _new(w, h)
+	var bricks := [Color("84494f"), Color("7a434c"), Color("8c5252")]
+	for y in 26:                                    # the brick wall continues down
+		var course := (y + 6) / 5
+		var iy := (y + 6) % 5
+		for x in w:
+			var bx := x + (course % 2) * 6 + _hsh(course, 71) % 3
+			if iy == 4 or bx % 12 == 11:
+				img.set_pixel(x, y, Color("532a3a"))
+				continue
+			var c: Color = bricks[_hsh(bx / 12, course, 72) % 3].darkened(0.18)
+			if iy == 0:
+				c = c.lightened(0.06)
 			img.set_pixel(x, y, c)
-		var cy := 55 + int(round(4.0 * sin(u * 2.0 + 1.0)))     # the buried cable
-		img.set_pixel(x, cy, BOOT[1] if x % 8 < 6 else BOOT[2])
-		img.set_pixel(x, cy + 1, BOOT[0])
-		img.set_pixel(x, cy + 2, OUT)
-	var stones := _new(w, h)
-	var grey := [Color("9a90b4"), Color("c8c0dc"), Color("665c84")]
-	for i in 13:
-		var k := _hash(i, 5, 77)
-		var rx := 3 + (k >> 14) % 5
-		_ellipse(stones, 10 + k % (w - 20), 20 + (k >> 8) % 62, rx, mini(rx, 2 + (k >> 17) % 3), grey[0])
-	_bevel(stones, grey)
-	_outline(stones, Color("3a1e22"))
-	_stamp(img, stones)
+	var tones := [Color("5c3a4e"), Color("523348"), Color("482c42"), Color("3e263c"),
+			Color("342036"), Color("2c1a30"), Color("24162a")]
+	for y in range(26, h):                          # the footing: big uneven stones
+		var fy := y - 26
+		var course := fy / 13
+		var iy := fy % 13
+		var wide := 26 + _hsh(course, 74) % 3 * 4
+		for x in w:
+			var bx := x + course * 17 + _hsh(course, 73) % 9
+			var ix := bx % wide
+			var c: Color = _ramp(tones, (fy + _hsh(bx / wide, course, 76) % 9 - 4) / 82.0, x, y, 0.5)
+			if iy == 12 or ix == wide - 1:
+				c = c.darkened(0.3)                 # the mortar beds
+			elif _hsh(bx / wide, course, 75) % 3 == 0 and ix == wide / 2:
+				c = c.darkened(0.3)
+			elif iy == 0:
+				c = c.lightened(0.08)
+			img.set_pixel(x, y, c)
+	for x in w:                                     # the service pipe through them
+		var joint := (x + 11) % 64 < 5      # a period dividing the width: joints line up across the repeat
+		var cols := [OUT, Color("aab7d3"), Color("8a98ba"), Color("6e7ca0"),
+				Color("566488"), Color("3e4a6c"), OUT]
+		if joint:
+			cols = [Color("c4d0e8"), Color("a4b2d0"), Color("8492b6"), Color("68769c"),
+					Color("505c82"), Color("3c4668"), Color("2c3450")]
+			img.set_pixel(x, 53, OUT)
+			img.set_pixel(x, 61, OUT)
+		for k in 7:
+			img.set_pixel(x, 54 + k, cols[k])
 	return img
 
 
-## The castle's foundations: masonry going dark with depth, ember-lit from
-## the lava seam at the very bottom, with glowing cracks. Repeats sideways.
+## The castle's foundations: lavender masonry cooling into maroon with depth,
+## ember-lit from the lava seam at the very bottom, with glowing cracks.
+## Repeats sideways.
 func _under_castle() -> Image:
 	var w := UNDER_SIZE.x
 	var h := UNDER_SIZE.y
 	var img := _new(w, h)
-	var bands := [STONE, [Color("4a5078"), Color("5e6690"), Color("2a2e4e")],
-			[Color("3e3a60"), Color("524c78"), Color("24203e")],
-			[Color("5a2c46"), Color("7a3a4a"), Color("361a30")]]
+	var bands := [[Color("7870ac"), Color("918bc2"), Color("5a528c")],
+			[Color("6a629c"), Color("847cb6"), Color("4a427a")],
+			[Color("4e3a6e"), Color("66508a"), Color("3e3468")],
+			[Color("70304a"), Color("96383c"), Color("4e2c56")]]
 	for i in 4:
 		var part := _masonry(w, 22, bands[i])
 		img.blit_rect(part, Rect2i(0, 0, w, 22), Vector2i(0, i * 22))
@@ -1343,15 +1444,18 @@ func _lava(phase: int) -> Image:
 
 # ---------------------------------------------------------------- backdrops
 
+## The street's four parallax strips, each one full-height so it reaches from
+## the top of the frame past the floor line: a dithered sky, a far skyline of
+## towers, a row of house fronts under a veil of air, and trees, a hedge and
+## lamps along the pavement. The clouds drift above them on their own.
 func _build_street_backdrop() -> void:
+	_add("sky", _street_sky())
 	_add("cloud_0", _cloud(48, 18, [[10, 12, 6], [20, 9, 8], [31, 8, 7], [40, 12, 6]]))
 	_add("cloud_1", _cloud(34, 14, [[8, 9, 5], [17, 7, 6], [26, 9, 5]]))
 	_add("cloud_2", _cloud(64, 22, [[11, 15, 7], [23, 11, 9], [36, 9, 9], [47, 12, 8], [56, 16, 6]]))
-	_add("hills_far", _hills(256, 100, [Color("7fcf9a"), Color("b4ecb8"), Color("63b888")],
-			[[1.0, 20.0, 0.4], [3.0, 9.0, 1.9], [5.0, 4.0, 4.0]], 34, false))
-	_add("hills_near", _hills(256, 40, [Color("2f9f6a"), Color("5fcf7a"), Color("238058")],
-			[[2.0, 5.0, 1.0], [8.0, 6.0, 0.0]], 14, true))
-	_add("town", _town())
+	_add("far", _far_towers())
+	_add("mid", _house_fronts())
+	_add("near", _pavement_row())
 
 
 func _cloud(w: int, h: int, bumps: Array) -> Image:
@@ -1363,105 +1467,272 @@ func _cloud(w: int, h: int, bumps: Array) -> Image:
 	return img
 
 
-## A rolling skyline that repeats sideways. `waves` are [cycles, height,
-## phase]; `bushy` adds round bumps like treetops.
-func _hills(w: int, h: int, tones: Array, waves: Array, mid: int, bushy: bool) -> Image:
+## The sky: a seven-step blue ramp down to the town's haze, dithered so the
+## steps read as one even gradient. Repeats sideways without a seam.
+func _street_sky() -> Image:
+	var w := 640
+	var h := 242
 	var img := _new(w, h)
-	for x in w:
-		var y := float(mid)
-		for wave in waves:
-			var s := sin(TAU * x / w * wave[0] + wave[2])
-			y -= wave[1] * (absf(s) if bushy and wave[0] > 4.0 else s)
-		var top := clampi(int(round(y)), 1, h - 2)
-		_box(img, x, top, 1, h - top, tones[0])
-		_box(img, x, top, 1, 2, tones[1])
-		for i in 3:                                  # a few darker strokes
-			var k := _hash(x, i, 31)
-			if k % 9 == 0:
-				_box(img, x, top + 5 + (k >> 4) % (h - top), 1, 2, tones[2])
+	var ramp_cols := [Color("2b5cd0"), Color("3d74de"), Color("588ee8"), Color("79a9f1"),
+			Color("a0c4f7"), Color("c6dcfb"), Color("e4eefd")]
+	for y in h:
+		for x in w:
+			img.set_pixel(x, y, _ramp(ramp_cols, y / 235.0, x, y, 0.45))
 	return img
 
 
-## The town behind the street: a row of houses with gables, flat roofs,
-## chimneys and TV aerials. Repeats sideways; the same town every time.
-func _town() -> Image:
-	var w := 384
-	var h := 110
+## The far skyline: pale lavender towers with masts, domes and set-backs,
+## their lit windows too small to count from here. Repeats sideways.
+func _far_towers() -> Image:
+	var w := 704
+	var h := 242
 	var img := _new(w, h)
-	var walls := [[Color("f2e2c4"), Color("d8c4a0")], [Color("f2c4a0"), Color("d8a080")],
-			[Color("c4d4f0"), Color("a0b4d8")]]
-	var roofs := [[Color("d96a4a"), Color("f09a78"), Color("a84a34")],
-			[Color("6a80c0"), Color("94a8e0"), Color("4a5c98")],
-			[Color("b05a8a"), Color("d488b0"), Color("84406a")]]
-	var glass := [Color("5a78b8"), Color("a8c8f0")]
-	var mast := Color("3a4a78")
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 4207
 	var x := 0
+	var i := 0
 	while x < w:
-		var bw := 24 + 4 * rng.randi_range(0, 4)
-		if x + bw > w - 24:
-			bw = w - x
-		var bh := 40 + 4 * rng.randi_range(0, 8)
-		var wall: Array = walls[rng.randi_range(0, 2)]
-		var roof: Array = roofs[rng.randi_range(0, 2)]
-		var y0 := h - bh
-		_box(img, x, y0, bw, bh, wall[0])
-		_box(img, x + bw - 3, y0, 3, bh, wall[1])
-		var roof_top := y0 - 3
-		if rng.randi_range(0, 1) == 0:               # a gable
-			var k := 0
-			while bw - 4 * k > 0:
-				_box(img, x + 2 * k - 1, y0 - 1 - k, bw - 4 * k + 2, 1, roof[0] if k > 0 else roof[2])
-				k += 1
-			_box(img, x + 2 * k - 3, y0 - k, 4, 1, roof[1])
-			roof_top = y0 - k
-		else:                                        # a flat roof with a parapet
-			_box(img, x - 1, y0 - 3, bw + 2, 3, roof[0])
-			_box(img, x - 1, y0 - 3, bw + 2, 1, roof[1])
-			_box(img, x + 3, y0 - 8, 6, 5, roof[2])
-		var wy := y0 + 6
-		while wy < h - 16:
-			var wx := x + 4
-			while wx < x + bw - 7:
-				_box(img, wx, wy, 4, 5, glass[0])
-				_box(img, wx, wy, 2, 2, glass[1])
-				wx += 8
-			wy += 11
-		if rng.randi_range(0, 2) > 0:                # a TV aerial
-			var ax := x + (bw >> 1) + rng.randi_range(-3, 3)
-			var tall := rng.randi_range(10, 16)
-			_box(img, ax, roof_top - tall, 1, tall, mast)
-			for k in 3:
-				_box(img, ax - 4 + k, roof_top - tall + 1 + k * 3, 9 - 2 * k, 1, mast)
-		else:                                        # or a chimney
-			_box(img, x + bw - 9, roof_top - 4, 4, 8, roof[2])
-			_box(img, x + bw - 10, roof_top - 5, 6, 1, mast)
+		var bw := 16 + _hsh(21, i) % 30
+		var bh := 104 + _hsh(22, i) % 70
+		var c: Color = [Color("9db1ea"), Color("93a8e5"), Color("a9bbef")][_hsh(23, i) % 3]
+		var top := h - bh
+		_box(img, x, top, bw, bh, c)
+		_box(img, x, top, 1, bh, c.lightened(0.14))
+		_box(img, x + bw - 2, top, 2, bh, c.darkened(0.07))
+		match _hsh(24, i) % 4:
+			0:                                      # a mast with two yards
+				_box(img, x + bw / 2, top - 14, 1, 14, c.darkened(0.07))
+				_box(img, x + bw / 2 - 2, top - 9, 5, 1, c.darkened(0.07))
+			1:                                      # a dome
+				_ellipse(img, x + bw * 0.5, top - 4.0, 6.0, 5.0, c)
+				_box(img, x + bw / 2 - 5, top - 1, 1, 2, c.darkened(0.07))
+				_box(img, x + bw / 2 + 4, top - 1, 1, 2, c.darkened(0.07))
+			2:                                      # a set-back storey
+				_box(img, x + 3, top - 7, bw - 6, 7, c.lightened(0.05))
+		for wy in range(top + 6, 200, 9):
+			for wx in range(x + 3, x + bw - 4, 6):
+				if _hsh(wx, wy, 25) % 3 == 0:
+					_box(img, wx, wy, 2, 3, c.lightened(0.22))
 		x += bw
+		i += 1
 	return img
+
+
+## The house fronts: party-wall after party-wall with an alley now and then,
+## each one a wall colour, four roof shapes, storeys of windows - shutters,
+## flower boxes, a lit room - and a shop under a striped awning below.
+func _house_fronts() -> Image:
+	var w := 768
+	var h := 242
+	var img := _new(w, h)
+	var x := -6
+	var i := 0
+	while x < w:
+		var bw := 46 + _hsh(31, i) % 34
+		if _hsh(33, i) % 5 == 0:                    # an alley: the far town shows through
+			x += 12
+		_facade(img, x, bw, 104 + _hsh(32, i) % 46, h, 400 + i)
+		x += bw
+		i += 1
+	for y in h:                                     # one even veil of air over the fronts
+		for hx in w:
+			var c := img.get_pixel(hx, y)
+			if c.a > 0.0:
+				img.set_pixel(hx, y, c.lerp(Color("8f8fc4"), 0.38 if y < 200 else 0.5))
+	return img
+
+
+## One house of the row: `base` is the art row its wall stands on.
+func _facade(img: Image, x: int, w: int, h: int, base: int, seed: int) -> void:
+	var top := base - h
+	var walls := [Color("8f7fae"), Color("8580b4"), Color("9a8296"), Color("7a84b6"),
+			Color("a08aa8"), Color("8c8aa0")]
+	var roofs := [Color("5e4a7c"), Color("6a4a6a"), Color("4e4f86"), Color("70506a")]
+	var wall: Color = walls[_hsh(seed, 1) % walls.size()]
+	var wl := wall.lightened(0.16)
+	var wd := wall.darkened(0.16)
+	var roof: Color = roofs[_hsh(seed, 2) % roofs.size()]
+	var glass := Color("5a659e")
+	_box(img, x, top, w, h, wall)
+	_box(img, x, top, 1, h, wl)
+	_box(img, x + w - 3, top, 3, h, wd)
+	match _hsh(seed, 3) % 4:
+		0:                                          # flat roof, parapet, chimney
+			_box(img, x - 1, top - 4, w + 2, 5, roof)
+			_box(img, x - 1, top - 4, w + 2, 1, roof.lightened(0.2))
+			_box(img, x + w - 14, top - 13, 6, 9, roof.darkened(0.12))
+			_box(img, x + w - 15, top - 14, 8, 2, roof.lightened(0.1))
+		1:                                          # stepped gable with a round attic window
+			var k := 0
+			while w - 4 * k > 2:
+				_box(img, x + 2 * k - 1, top - 1 - k, w - 4 * k + 2, 1, roof if k > 0 else roof.darkened(0.2))
+				k += 1
+			_box(img, x + w / 2 - 1, top - k - 1, 3, 2, roof.lightened(0.2))
+			_ellipse(img, x + w * 0.5, top - k * 0.45, 3.2, 3.2, glass)
+			_put(img, x + w / 2 - 1, top - int(k * 0.45) - 1, Color("9aa6dc"))
+		2:                                          # mansard with two dormers
+			for k in 14:
+				_box(img, x - 1 + k / 3, top - 1 - k, w + 2 - 2 * (k / 3), 1, roof.lightened(0.1) if k == 13 else roof)
+			for dx in [w / 4, 3 * w / 4]:
+				_box(img, x + dx - 4, top - 11, 8, 9, wall)
+				_box(img, x + dx - 5, top - 13, 10, 2, roof.darkened(0.15))
+				_box(img, x + dx - 2, top - 9, 4, 5, glass)
+		3:                                          # water tank on a flat roof
+			_box(img, x - 1, top - 3, w + 2, 4, roof)
+			_box(img, x - 1, top - 3, w + 2, 1, roof.lightened(0.2))
+			_box(img, x + 6, top - 16, 14, 10, roof.darkened(0.1))
+			_box(img, x + 6, top - 16, 14, 1, roof.lightened(0.15))
+			_box(img, x + 7, top - 6, 1, 3, roof.darkened(0.3))
+			_box(img, x + 18, top - 6, 1, 3, roof.darkened(0.3))
+			_box(img, x + w - 12, top - 20, 1, 17, roof.darkened(0.3))
+			_box(img, x + w - 15, top - 18, 7, 1, roof.darkened(0.3))
+	var cols := (w - 8) / 14
+	var x0 := x + (w - cols * 14) / 2 + 3
+	var storey := 0
+	var wy := top + 8
+	while wy < base - 44:
+		_box(img, x + 1, wy - 5, w - 4, 1, wl)
+		for c in cols:
+			var wx := x0 + c * 14
+			var kind := _hsh(seed, storey * 7 + c, 4) % 6
+			_box(img, wx - 1, wy - 1, 10, 14, wl)
+			_box(img, wx, wy, 8, 12, glass)
+			_box(img, wx, wy, 8, 5, glass.darkened(0.18))
+			_box(img, wx + 1, wy + 1, 2, 3, Color("9aa6dc"))
+			_box(img, wx + 3, wy, 1, 12, wl.darkened(0.1))
+			_box(img, wx - 2, wy + 13, 12, 1, wd)
+			if kind == 0:                           # shutters
+				var sh := roof.lightened(0.1)
+				_box(img, wx - 3, wy - 1, 2, 14, sh)
+				_box(img, wx + 9, wy - 1, 2, 14, sh)
+			elif kind == 1:                         # a flower box
+				_box(img, wx - 1, wy + 11, 10, 3, Color("6a4a5e"))
+				for f in 4:
+					_put(img, wx + f * 2 + (f % 2), wy + 10, Color("4f9a5e"))
+					_put(img, wx + f * 2 + 1, wy + 9, [Color("f08aa8"), Color("fffaf0"), Color("e0607a")][f % 3])
+			elif kind == 2 and _hsh(seed, storey * 5 + c, 6) % 2 == 0:   # a lit room
+				_box(img, wx, wy, 8, 12, Color("e8b890"))
+				_box(img, wx, wy, 8, 4, Color("c8905e"))
+				_box(img, wx + 3, wy, 1, 12, wl.darkened(0.1))
+		wy += 26
+		storey += 1
+	# the shop on the ground floor
+	var gy := base - 34
+	_box(img, x, gy, w - 3, 2, wd)
+	var a0: Color = [Color("7a5a86"), Color("6a6a9a"), Color("8a5a70")][_hsh(seed, 9) % 3]
+	for k in 7:
+		for ax in range(x + 3, x + w - 6):
+			_put(img, ax, gy + 2 + k, a0 if ((ax - x) / 4) % 2 == 0 else a0.lightened(0.28))
+	for ax in range(x + 3, x + w - 6):
+		if ((ax - x) / 2) % 2 == 0:
+			_put(img, ax, gy + 9, a0.darkened(0.2))
+	_box(img, x + 5, gy + 12, w / 2 - 10, 14, glass.darkened(0.25))
+	_box(img, x + 6, gy + 13, 3, 4, Color("8a94c8"))
+	_box(img, x + w / 2 + 2, gy + 11, 9, 23, roof.darkened(0.2))
+	_box(img, x + w / 2 + 3, gy + 13, 7, 8, glass.darkened(0.1))
+	_put(img, x + w / 2 + 9, gy + 24, wl)
+
+
+## The pavement in front of the town: three trees, a hedge that breathes along
+## its top with the odd flower in it, and lamps every few steps. Repeats sideways.
+func _pavement_row() -> Image:
+	var w := 832
+	var h := 242
+	var img := _new(w, h)
+	for tx in [120, 420, 730]:
+		_tree(img, tx, 240, 19.0 + _hsh(tx, 41) % 6)
+	for hx in w:                                    # the hedge along the pavement
+		# whole sine cycles across the strip's width, so it wraps without a seam
+		var top := 225 + int(round(2.5 * sin(TAU * hx * 28.0 / w) + 2.0 * sin(TAU * hx * 9.0 / w + 1.0)))
+		for y in range(top, h):
+			var c := Color("2f7a50")
+			if y == top:
+				c = Color("63b874")
+			elif y < top + 3:
+				c = Color("3f9a5e")
+			elif _hsh(hx / 2, y, 42) % 9 == 0:
+				c = Color("2a6a4c")
+			img.set_pixel(hx, y, c)
+		if _hsh(hx, 43) % 11 == 0:
+			_put(img, hx, top + 2 + _hsh(hx, 44) % 5, [Color("f08aa8"), Color("fffaf0"), Color("ffb0c8")][hx % 3])
+	for lx in range(30, w, 190):                    # street lamps
+		_box(img, lx, 132, 3, 110, Color("2e2646"))
+		_box(img, lx, 132, 1, 110, Color("5a5088"))
+		_box(img, lx - 2, 232, 7, 10, Color("2e2646"))
+		_box(img, lx - 1, 128, 14, 3, Color("2e2646"))
+		_box(img, lx + 8, 131, 8, 7, Color("2e2646"))
+		_box(img, lx + 9, 133, 6, 5, Color("fff4dc"))
+		_box(img, lx + 9, 137, 6, 1, Color("ffd9b0"))
+	return img
+
+
+## A street tree: a plain trunk under four overlapping blobs of leaf, lit from
+## the upper left with a little noise in the canopy.
+func _tree(img: Image, cx: int, base: int, r: float) -> void:
+	_box(img, cx - 2, base - int(r * 1.4), 4, int(r * 1.4), Color("4a3350"))
+	_box(img, cx - 2, base - int(r * 1.4), 1, int(r * 1.4), Color("6a4a68"))
+	var cy := base - r * 2.0
+	for b in [[-0.55, 0.3, 0.7], [0.55, 0.35, 0.68], [0.0, -0.3, 0.85], [-0.2, 0.2, 0.8]]:
+		var ox: float = b[0] * r
+		var oy: float = b[1] * r
+		var rr: float = b[2] * r
+		for y in range(int(cy + oy - rr), int(cy + oy + rr) + 1):
+			for x in range(int(cx + ox - rr), int(cx + ox + rr) + 1):
+				var d := Vector2(x + 0.5 - cx - ox, y + 0.5 - cy - oy)
+				if d.length() > rr:
+					continue
+				var lit := (-d.x - d.y) / rr * 0.5 + 0.5 + (_hsh(x / 3, y / 2, 45) % 7 - 3) * 0.045
+				_put(img, x, y, Color("2a6a4c") if lit < 0.42 else (Color("357f56") if lit < 0.8 else Color("4c9a66")))
 
 
 func _build_castle_backdrop() -> void:
 	_add("wall", _castle_wall())
 	_add("window", _window())
-	for n in [4, 7, 10]:
-		_add("chain_%d" % n, _chain(n))
+	_add("columns", _columns())
+	_add("glow", _torch_glow())
+	for f in 3:
+		_add("flame_%d" % f, _torch_flame(f))
+	_add("chains", _hanging_chains())
 
 
-## The castle's back wall: big dim blocks, a few of them a shade off.
+## The castle's back wall: big dim blocks in offset courses, the stone cooling
+## into a violet gloom under the ceiling and flushing red above the lava, with
+## arched windows of ember fire baked into it. Repeats sideways on its bricks.
 func _castle_wall() -> Image:
-	var img := _new(128, 120)
-	var shades := [Color("2e2850"), Color("29234a"), Color("342e5a")]
-	for y in 120:
-		var course := y / 12
-		for x in 128:
-			var xs := (x + (course % 2) * 16) % 128
-			var c: Color = shades[_hash(xs / 32, course, 5) % 5 % 3]
-			if y % 12 == 11 or xs % 32 == 31:
-				c = Color("1a1532")
-			elif y % 12 == 0 or xs % 32 == 0:
-				c = Color("3d3668")
+	var w := 768
+	var h := 288                                    # one strip spans floor to ceiling
+	var img := _new(w, h)
+	for y in h:
+		var course := y / 16
+		for x in w:
+			var xs := (x + (course % 2) * 16) % w
+			var c: Color = [Color("2b2452"), Color("30295a"), Color("262048")][_hsh(xs / 32, course, 51) % 3]
+			if y % 16 == 15 or xs % 32 == 31:
+				c = Color("1c1638")
+			elif y % 16 == 0 or xs % 32 == 0:
+				c = Color("3a3268")
+			if y < 70 and _bayer(x, y) < (70 - y) / 70.0 * 0.8:
+				c = c.lerp(Color("130e2a"), 0.7)
+			if y > 196 and _bayer(x, y) < (y - 196) / 92.0 * 0.75:
+				c = c.lerp(Color("8a2c3c"), 0.5)
 			img.set_pixel(x, y, c)
+	for wx in range(120, w, 250):                 # arched ember windows
+		for y in range(60, 150):
+			for x in range(wx - 18, wx + 18):
+				var dx := x + 0.5 - wx
+				var d := Vector2(dx, minf(y + 0.5 - 78.0, 0.0)).length()
+				if d > 18.0:
+					continue
+				var c: Color = _ramp([Color("4a1f4e"), Color("7a2a50"), Color("b8343e"),
+						Color("ec6a2a"), Color("ffab3a"), Color("ffd9a0")], (y - 62.0) / 86.0, x, y)
+				if d > 16.5 or absf(dx) > 16.5:
+					c = Color("15102c")
+				elif d > 13.0 or absf(dx) > 13.0:
+					c = Color("5d5296") if dx < 0.0 else Color("463c7c")
+				elif int(absf(dx)) % 9 == 4 or y == 104 or y == 105:
+					c = Color("15102c")
+				img.set_pixel(x, y, c)
+		_box(img, wx - 21, 150, 42, 4, Color("5d5296"))
+		_box(img, wx - 21, 150, 42, 1, Color("8076b8"))
+		_box(img, wx - 21, 154, 42, 1, Color("15102c"))
 	return img
 
 
@@ -1490,19 +1761,92 @@ func _window() -> Image:
 	return img
 
 
-## A hanging chain of `links` rings with an iron weight at its end.
-func _chain(links: int) -> Image:
-	var img := _new(10, links * 12 + 12)
-	var pal := {"l": IRON[1], "i": IRON[0], "d": IRON[2]}
-	var ring := _sprite(CHAIN_RING, Vector2i(8, 7), pal, "", CLEAR)
-	for k in links:
-		_stamp(img, ring, Vector2i(1, k * 12))
-		_box(img, 4, k * 12 + 5, 1, 9, IRON[1])
-		_box(img, 5, k * 12 + 5, 1, 9, IRON[2])
-	_box(img, 2, links * 12 + 2, 6, 7, IRON[0])
-	_box(img, 2, links * 12 + 2, 6, 1, IRON[1])
-	_box(img, 7, links * 12 + 2, 1, 7, IRON[2])
-	_outline(img, Color("120e22"))
+## The hall's columns every 215 art pixels: banded stone with flutes and caps,
+## a crimson swallowtail banner with a sun glyph between each pair, and an iron
+## torch holder at mid-height. Repeats sideways on its column rhythm.
+func _columns() -> Image:
+	var w := 860                                    # four columns' worth of width
+	var h := 288                                    # floor to ceiling, like the wall behind them
+	var img := _new(w, h)
+	for cx in range(45, w, 215):
+		# a banner between this column and the next
+		var bx := cx + 107
+		_box(img, bx - 22, 46, 44, 2, Color("15102c"))
+		for y in range(48, 126):
+			var half := 17
+			var cut := maxi(0, y - 112)             # swallowtail
+			for x in range(bx - half, bx + half):
+				if absi(x - bx) < cut:
+					continue
+				var c := Color("a52a4c")
+				if x < bx - half + 5:
+					c = Color("c8486a")
+				elif x > bx + half - 5:
+					c = Color("7a1a3a")
+				img.set_pixel(x, y, c)
+		var gly := ["...##...", ".#.##.#.", "#..##..#", "#..##..#", "#......#", "#......#", ".#....#.", "..####.."]
+		for gy in 8:
+			for gx in 8:
+				if gly[gy][gx] == "#":
+					_box(img, bx - 8 + gx * 2, 68 + gy * 2, 2, 2, Color("ffc79a"))
+		# the column
+		_box(img, cx - 16, 26, 32, 262, Color("4a4080"))
+		_box(img, cx - 16, 26, 5, 262, Color("6a60a8"))
+		_box(img, cx - 16, 26, 1, 262, Color("8a80c4"))
+		_box(img, cx + 9, 26, 7, 262, Color("342c62"))
+		for fx in [-6, 0, 5]:
+			_box(img, cx + fx, 50, 1, 214, Color("3c3470"))
+		for cap in [[26, 24, 9], [35, 20, 6], [268, 20, 6], [274, 24, 14]]:
+			_box(img, cx - cap[1], cap[0], cap[1] * 2, cap[2], Color("5d5296"))
+			_box(img, cx - cap[1], cap[0], cap[1] * 2, 1, Color("9a90d0"))
+			_box(img, cx - cap[1], cap[0] + cap[2] - 1, cap[1] * 2, 1, Color("2a2250"))
+		_box(img, cx - 5, 102, 10, 3, Color("15102c"))     # torch holder
+		_box(img, cx - 3, 105, 6, 9, Color("15102c"))
+		_box(img, cx - 1, 114, 2, 5, Color("15102c"))
+	return img
+
+
+## The warm halo a torch throws on the wall behind it.
+func _torch_glow() -> Image:
+	var img := _new(80, 80)
+	for y in 80:
+		for x in 80:
+			var d := Vector2(x - 39.5, y - 39.5).length() / 40.0
+			if d < 1.0 and _bayer(x, y) < (1.0 - d) * 0.9:
+				img.set_pixel(x, y, Color(1.0, 0.62, 0.3, 0.55) if d > 0.45 else Color(1.0, 0.78, 0.45, 0.6))
+	return img
+
+
+## One frame of a torch flame: a tapering tongue that leans one way or the other.
+func _torch_flame(f: int) -> Image:
+	var img := _new(11, 18)
+	var lean: int = [0, 1, -1][f]
+	for y in 18:
+		var half: float = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 4.5, 4.5, 4.0, 4.0, 3.5, 3.5, 3.0, 2.5, 2.0][y]
+		var cx := 5.5 + lean * (17 - y) / 6.0
+		for x in 11:
+			var d := absf(x + 0.5 - cx)
+			if d <= half:
+				img.set_pixel(x, y, Color("ffe2b0") if d < half * 0.4 and y > 7 else (Color("ffab3a") if d < half * 0.75 else Color("ff7018")))
+	return img
+
+
+## Chains hanging from the ceiling in front of the columns, each ending in an
+## iron weight. Repeats sideways on the column rhythm.
+func _hanging_chains() -> Image:
+	var w := 860                                    # four chains' worth of width
+	var h := 242
+	var img := _new(w, h)
+	for k in 4:
+		var cx := 96 + k * 215 + _hsh(k, 61) % 24
+		var links := 4 + _hsh(k, 62) % 7
+		for l in links:
+			var y := 26 + l * 8
+			_box(img, cx - 2, y, 5, 6, Color("15102c"))
+			_box(img, cx - 1, y + 1, 3, 4, CLEAR)
+			_box(img, cx, y + 5, 1, 4, Color("3a3268"))
+		_box(img, cx - 3, 26 + links * 8, 7, 8, Color("15102c"))
+		_box(img, cx - 2, 27 + links * 8, 1, 6, Color("3a3268"))
 	return img
 
 

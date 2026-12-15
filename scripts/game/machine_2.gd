@@ -449,10 +449,8 @@ const SKY := [Color("2f7fe0"), Color("3f8fe6"), Color("55a2ee"), Color("6fb5f4")
 const CLOUDS := [[90.0, 84.0, 2, 9.0], [520.0, 150.0, 1, 6.0], [860.0, 70.0, 0, 12.0],
 		[1250.0, 190.0, 1, 5.0], [1500.0, 110.0, 2, 8.0], [1900.0, 160.0, 0, 7.0]]
 const CLOUD_LOOP := 2200.0
-## Chains hanging in the castle: [x, links] on a loop of CHAIN_LOOP pixels.
-const CHAINS := [[140.0, 7], [420.0, 4], [700.0, 10], [1010.0, 4], [1180.0, 7]]
+## The castle hall's sideways loop, shared by the hanging chains and sparks.
 const CHAIN_LOOP := 1400.0
-const WINDOW_GAP := 640.0
 
 
 func _age_poses(dt: float) -> void:
@@ -639,37 +637,44 @@ func _stand(body: Rect2, key: String, foot: int, cam: float) -> Vector2:
 	return Vector2(body.get_center().x - art.size_of(key).x * 0.5 - cam, body.end.y - foot * PX)
 
 
-## The street: banded sky, drifting cream clouds, far hills, the town's
-## rooftops and aerials, near hedges - each layer scrolling at its own pace.
+## The street: the sky's picture, drifting cream clouds, the far skyline of
+## towers, the house fronts and the pavement's trees, hedge and lamps - each
+## layer scrolling at its own pace. The three strips are full-height, their
+## bases standing just under the floor line so they cover the frame to the ground.
 func _draw_street_backdrop(cam: float, ground: float) -> void:
-	var band := ground / SKY.size()
-	for i in SKY.size():
-		draw_rect(Rect2(0.0, i * band, SCREEN.x, band), SKY[i])
+	_strip("sky", 0.0, 0.0)
 	for c in CLOUDS:
 		var key := "cloud_%d" % c[2]
 		var x := fposmod(c[0] - cam * 0.06 - anim_t * c[3], CLOUD_LOOP) - 160.0
 		_blit(key, Vector2(x, c[1]))
-	_strip("hills_far", cam * 0.12, ground - art.size_of("hills_far").y + 24.0)
-	_strip("town", cam * 0.28, ground - art.size_of("town").y + 8.0)
-	_strip("hills_near", cam * 0.5, ground - art.size_of("hills_near").y + 8.0)
+	_strip("far", cam * 0.12, ground - art.size_of("far").y + 4.0)
+	_strip("mid", cam * 0.28, ground - art.size_of("mid").y + 4.0)
+	_strip("near", cam * 0.5, ground - art.size_of("near").y + 4.0)
 
 
-## The castle: a dim stone wall with barred, ember-lit windows, hanging
-## chains, the glow of the lava below and sparks rising through the hall.
+## The castle: the hall's wall with its arched ember windows, torchlight on it,
+## the columns in front with their flames, hanging chains and sparks rising
+## through the hall.
 func _draw_castle_backdrop(cam: float, ground: float) -> void:
 	var y := 0.0
 	while y < ground:
 		_strip("wall", cam * 0.4, y)
 		y += art.size_of("wall").y
-	for k in range(-1, 3):
-		_blit("window", Vector2(k * WINDOW_GAP + 250.0 - fposmod(roundf(cam * 0.4), WINDOW_GAP), 176.0))
-	for i in 4:                                     # deep violet gloom under the ceiling
-		draw_rect(Rect2(0.0, HUD_HEIGHT + i * 28.0, SCREEN.x, 28.0), Color(0.08, 0.03, 0.2, 0.4 - i * 0.1))
-	for i in 5:                                     # ember light over the floor
-		draw_rect(Rect2(0.0, ground - 80.0 + i * 16.0, SCREEN.x, 16.0), Color(Art.EMBER, 0.04 + i * 0.04))
-	for c in CHAINS:
-		var x := fposmod(c[0] - cam * 0.7, CHAIN_LOOP) - 60.0
-		_blit("chain_%d" % c[1], Vector2(x, HUD_HEIGHT - 6.0))
+	var cw := float(art.size_of("columns").x)
+	var base := -fposmod(roundf(cam * 0.55), cw)
+	var torches := [90.0, 520.0, 950.0, 1380.0]     # the holders' screen offsets in the strip
+	# Let the viewport clip both pictures: even an offscreen holder can cast
+	# light or show part of its flame inside the frame.
+	for k in range(int(SCREEN.x / cw) + 2):         # the glow each torch throws on the wall
+		for j in torches.size():
+			var x: float = base + k * cw + torches[j]
+			_blit("glow", Vector2(x - 80.0 + (int(anim_t * 8.0 + j * 3) % 3 - 1) * PX, 124.0))
+	_strip("columns", cam * 0.55, 0.0)
+	for k in range(int(SCREEN.x / cw) + 2):         # and the flames burning in their holders
+		for j in torches.size():
+			var x: float = base + k * cw + torches[j]
+			_blit("flame_%d" % (int(anim_t * 9.0 + j) % 3), Vector2(x - 11.0, 172.0))
+	_strip("chains", cam * 0.7, 0.0)   # hangs from its own ceiling row, under the HUD
 	for i in 18:
 		var k: int = Art._hash(i, 7, 13)
 		var rise := fposmod(anim_t * (18.0 + k % 30) + (k >> 5) % 480, ground)
